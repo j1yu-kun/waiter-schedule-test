@@ -1,3 +1,4 @@
+(() => {
 function field(label, input) {
 	const wrapper = document.createElement('label');
 	wrapper.append(label, input);
@@ -73,14 +74,6 @@ async function searchEmployees(event) {
 	if (!rows.length) container.textContent = 'Сотрудники не найдены.';
 }
 
-window.loadOwnContact = async function loadOwnContact() {
-	const epoch = sessionEpoch;
-	const rows = check(await db.rpc('employee_contact_directory', { phrase: '' }));
-	if (epoch !== sessionEpoch) return;
-	const person = rows.find(row => row.id === tenantUser);
-	$('#ownContactDetails').replaceChildren(...(person ? [employeeCard(person, loadOwnContact)] : []));
-};
-
 $('#employeeSearch').onsubmit = run(searchEmployees);
 document.addEventListener('portal:view-employees', run(async () => {
 	const slug = activeOrganization()?.slug;
@@ -89,3 +82,4 @@ document.addEventListener('portal:view-employees', run(async () => {
 	button.onclick = run(() => copyRegistrationLink(slug));
 	await searchEmployees();
 }));
+})();

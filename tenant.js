@@ -35,13 +35,17 @@ function renderTenantControls(data, operational) {
   const org=data.organizations.find(row=>row.id===branch.organization_id);
   return {id:branch.id,name:org ? org.name+' · '+branch.name : branch.name};
  });
- optionList(picker,choices,'Выберите филиал'); picker.value=activeBranch;
- $('#branchPickerLabel').hidden=operational.length<2 && !!activeBranch;
+ optionList(picker,choices,activeBranch ? '' : 'Выберите филиал'); picker.value=activeBranch;
+ $('#branchPickerLabel').hidden=!operational.length || (operational.length===1 && !!activeBranch);
+ $('.header-context').classList.toggle('context-in-picker', !!activeBranch && !$('#branchPickerLabel').hidden);
  const orgs=data.organizations.filter(o=>data.platform_admin||o.moderator);
  $('#manageTenants').hidden=!data.platform_admin && !orgs.length;
  const route = data.platform_admin ? 'platform' : 'organization';
  $('#manageTenants').textContent = data.platform_admin ? 'Панель платформы' : 'Панель организации';
- $('#manageTenants').onclick = () => navigatePortal(portalRoute() === route && activeBranch ? 'home' : route);
+ $('#manageTenants').onclick = () => {
+  $('#accountMenu').open = false;
+  navigatePortal(portalRoute() === route && activeBranch ? 'home' : route);
+ };
  $('#leaveSupport').hidden = !supportReady;
  $('#leaveSupport').onclick = run(async () => {
   if (publishing) throw Error('Дождитесь завершения публикации графика.');
@@ -66,6 +70,7 @@ async function resolveTenant(user,epoch) {
  resolvedWorkspaceSlug = slug;
  $('#workspaceLanding').hidden = true;
  $('#account').textContent = data.account_name || me?.name || user.user_metadata?.name || user.email || 'Аккаунт';
+ $('#account').title = $('#account').textContent;
  if(activeBranch && !eligible.some(b=>b.id===activeBranch)){
   document.querySelector('main').hidden=true;location.reload();return null;
  }
@@ -91,9 +96,10 @@ async function resolveTenant(user,epoch) {
  renderTenantControls(data,operational);
  if(!activeBranch){
   $('#login').hidden=true;$('#sessionStatus').hidden=true;$('#app').hidden=true;
-  $('#tenantMessage').textContent=slug && !workspace?'Доступ к организации не предоставлен.':eligible.length?'Выберите филиал для работы.':data.platform_admin||data.organizations.some(o=>o.moderator)?'Управление организацией':'Для доступа требуется одобрение администратора филиала.';
+  $('#tenantMessage').textContent=slug && !workspace?'Доступ к организации не предоставлен.':operational.length?'Выберите филиал для работы':data.platform_admin||data.organizations.some(o=>o.moderator)?'Управление организацией':'Для доступа требуется одобрение администратора филиала.';
+  $('#tenantMessage').title = $('#tenantMessage').textContent;
   startPortalSync();
-  if ($('#managementView').hidden) void applyPortalRoute();
+  if ($('#managementView').hidden && $('#profileView').hidden) void applyPortalRoute();
   return null;
  }
  const modules=check(await db.rpc('tenant_modules'));
@@ -105,6 +111,8 @@ async function resolveTenant(user,epoch) {
  }
  const contextName = [org?.name,selected.name].filter(Boolean).join(' · ');
  $('#tenantMessage').textContent = contextName;
+ $('#tenantMessage').title = contextName;
+ $('#branchPicker').title = contextName;
  $('#supportBanner').hidden = !supportReady;
  $('#supportContext').textContent = supportReady ? 'Режим поддержки · ' + contextName : '';
  if (me?.role === 'admin' && portalRoute().startsWith('admin/')) {

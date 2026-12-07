@@ -1,11 +1,28 @@
 // Fragment routes work under both the Pages project prefix and the local server.
 const adminViews = ['schedule', 'tasks', 'zones', 'employees', 'settings'];
-const deferredViews = {
-	tasks: () => import('./views/tasks.js'),
-	zones: () => import('./views/zones.js'),
-	employees: () => import('./views/employees.js'),
-	management: () => import('./views/management.js'),
-};
+const deferredViews = ['tasks', 'zones', 'employees', 'management'];
+const viewLoads = new Map();
+
+function loadPortalView(view) {
+	if (!viewLoads.has(view)) {
+		const path = './views/' + view + '.js';
+		const load = location.protocol === 'file:' ? new Promise((resolve, reject) => {
+			const script = document.createElement('script');
+			script.src = new URL(path, location.href);
+			script.onload = resolve;
+			script.onerror = () => {
+				script.remove();
+				reject(new Error('Не удалось загрузить раздел.'));
+			};
+			document.head.append(script);
+		}) : import(path);
+		viewLoads.set(view, load.catch(error => {
+			viewLoads.delete(view);
+			throw error;
+		}));
+	}
+	return viewLoads.get(view);
+}
 let routeVisit = 0;
 
 function decodePortalRoute() {
@@ -76,7 +93,10 @@ async function renderPublicRoute() {
 	const visit = ++routeVisit;
 	$('#workspaceLanding').hidden = true;
 	if (!slug || !db) {
-		if (db && $('#sessionStatus').hidden) $('#login').hidden = false;
+		if (db && $('#sessionStatus').hidden) {
+			$('#login').hidden = false;
+			showLoginForm();
+		}
 		return;
 	}
 	$('#login').hidden = true;
@@ -113,6 +133,7 @@ async function applyPortalRoute() {
 		(route === 'moderator' || (!me && ['', 'login'].includes(route)));
 	const registration = !!slug && route === 'register';
 	const applications = route === 'applications';
+	const profile = route === 'home/profile';
 	const managementRoute = tenantData.platform_admin ? 'platform' :
 		tenantData.organizations.some(org => org.moderator) ? 'organization' : '';
 	const management = scopedManagement || (!slug && managementRoute && (route === managementRoute || (!me && !route)));
@@ -125,7 +146,8 @@ async function applyPortalRoute() {
 		allowed.includes(requested) ? requested : allowed[0]
 	) : '';
 	$('#managementView').hidden = !management;
-	$('#app').hidden = management || !me || registration || applications;
+	$('#profileView').hidden = !profile;
+	$('#app').hidden = management || !me || registration || applications || profile;
 	$('#login').hidden = true;
 	$('#workspaceLanding').hidden = true;
 	$('#workspacePending').hidden = true;
@@ -146,6 +168,12 @@ async function applyPortalRoute() {
 		syncPeriodNavigation();
 	}
 	try {
+		if (profile) {
+			const current = () => visit === routeVisit && epoch === sessionEpoch;
+			await loadPortalView('profile');
+			if (current()) await window.renderPortalProfile(current);
+			return;
+		}
 		if (!management && (registration || (!me && slug && !route))) {
 			const available = await renderWorkspaceBrand(slug, route, () => visit === routeVisit && epoch === sessionEpoch);
 			if (visit !== routeVisit || epoch !== sessionEpoch) return;
@@ -169,7 +197,7 @@ async function applyPortalRoute() {
 		if (applications) return;
 		if (management) {
 			const panel = $('#managementView');
-			await deferredViews.management();
+			await loadPortalView('management');
 			if (visit === routeVisit && epoch === sessionEpoch) {
 				await window.renderManagement(panel, tenantData, () => visit === routeVisit && epoch === sessionEpoch, scopedManagement ? org.id : null);
 			}
@@ -179,7 +207,7 @@ async function applyPortalRoute() {
 			if (me && homeDailyStale) await refreshHomeDaily();
 			return;
 		}
-		if (deferredViews[view]) await deferredViews[view]();
+		if (deferredViews.includes(view)) await loadPortalView(view);
 		if (visit !== routeVisit || epoch !== sessionEpoch) return;
 		if (view === 'schedule') await ensureScheduleEditor();
 		if (view === 'employees') await loadRegistrationRequests();

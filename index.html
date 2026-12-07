@@ -15,11 +15,13 @@
 				</span>
 			</div>
 			<div id="tenantControls" hidden>
-				<strong id="tenantMessage"></strong>
-				<label id="branchPickerLabel">Рабочий филиал<select id="branchPicker"></select></label>
-				<button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
+				<div class="header-context">
+					<strong id="tenantMessage"></strong>
+					<label id="branchPickerLabel" for="branchPicker"><select id="branchPicker" aria-label="Рабочий филиал"></select></label>
+				</div>
+				<div class="header-actions">
 				<details id="notificationCenter">
-					<summary aria-label="Уведомления">🔔 <span id="notificationCount" class="count-badge" hidden></span></summary>
+					<summary aria-label="Уведомления"><span aria-hidden="true">🔔</span><span id="notificationCount" class="count-badge" hidden></span></summary>
 					<section class="card notification-panel" aria-label="Центр уведомлений">
 						<button id="readNotifications" class="secondary" type="button">Прочитать все</button>
 						<p id="notificationStatus" role="status"></p>
@@ -27,8 +29,15 @@
 						<button id="moreNotifications" class="secondary" type="button" hidden>Загрузить ещё</button>
 					</section>
 				</details>
-				<span id="account"></span>
-				<button id="logout" class="secondary" type="button">Выйти из аккаунта</button>
+				<details id="accountMenu">
+					<summary><span id="account"></span><span class="account-chevron" aria-hidden="true"></span></summary>
+					<div class="account-actions">
+						<button id="openProfile" class="secondary" type="button">Мой профиль</button>
+						<button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
+						<button id="logout" class="secondary" type="button">Выйти из аккаунта</button>
+					</div>
+				</details>
+				</div>
 			</div>
 		</header>
 		<main>
@@ -48,9 +57,7 @@
 				<button id="retrySession" type="button" class="secondary">Проверить связь</button>
 			</section>
 			<section id="login" class="card narrow" hidden>
-				<span class="tag">ДОБРО ПОЖАЛОВАТЬ</span>
-				<h1>Планируем вместе</h1>
-				<p>Войдите, чтобы отметить доступные дни и посмотреть график.</p>
+				<h1 id="authTitle">Вход</h1>
 				<form id="loginForm">
 					<label>
 						Электронная почта
@@ -68,14 +75,14 @@
 					</label>
 					<button>Войти</button>
 				</form>
-				<button id="showRegister" type="button" class="secondary">Создать аккаунт</button>
+				<button id="showRegister" type="button" class="secondary" hidden>Создать аккаунт</button>
 				<form id="registerForm" hidden="">
 					<div id="workspaceFields" hidden>
 						<label>Фамилия<input id="registerSurname" maxlength="60" autocomplete="family-name"></label>
 						<label>Имя<input id="registerGivenName" maxlength="60" autocomplete="given-name"></label>
-						<label>Отчество<input id="registerPatronymic" maxlength="60" autocomplete="additional-name"></label>
-						<label>Пол<select id="registerGender"><option value="">Выберите</option><option value="м">М</option><option value="ж">Ж</option></select></label>
-						<label>Телефон<input id="registerPhone" type="tel" placeholder="+996" autocomplete="tel"></label>
+						<label>Отчество <span class="hint">(необязательно)</span><input id="registerPatronymic" maxlength="60" autocomplete="additional-name"></label>
+						<label>Пол<select id="registerGender"><option value="">Выберите</option><option value="м">Мужской</option><option value="ж">Женский</option></select></label>
+						<label>Телефон <span class="hint">(необязательно)</span><input id="registerPhone" type="tel" placeholder="+996" autocomplete="tel"></label>
 						<label>Филиал<select id="registerBranch"></select></label>
 					</div>
 					<label>
@@ -102,14 +109,30 @@
 							autocomplete="new-password"
 						/>
 					</label>
-					<label>Приглашение филиала<input id="registerInvite" required autocomplete="off"></label>
 					<label id="confirmRegisterLabel" hidden>Подтверждение пароля<input id="confirmRegister" type="password" autocomplete="new-password"></label>
+					<p id="registrationAvailability" class="hint" role="status" hidden></p>
 					<button id="registerSubmit">Отправить заявку</button>
 					<button type="button" id="showLogin" class="secondary">
 						Вернуться ко входу
 					</button>
 				</form>
-				<p class="hint">После регистрации администратор подтвердит доступ.</p>
+			</section>
+			<section id="profileView" class="card profile-card" aria-labelledby="profileTitle" hidden>
+				<button id="profileBack" type="button" class="secondary">Вернуться в портал</button>
+				<h1 id="profileTitle">Мой профиль</h1>
+				<p id="profileStatus" role="status"></p>
+				<form id="profileForm" hidden>
+					<div class="profile-fields">
+						<label>Фамилия<input name="surname" maxlength="60" autocomplete="family-name"></label>
+						<label>Имя<input name="given_name" maxlength="60" autocomplete="given-name"></label>
+						<label>Отчество <span class="hint">(необязательно)</span><input name="patronymic" maxlength="60" autocomplete="additional-name"></label>
+						<label>Пол<select name="gender"><option value="">Не указан</option><option value="м">Мужской</option><option value="ж">Женский</option></select></label>
+						<label>Номер телефона<input name="phone" type="tel" maxlength="30" autocomplete="tel" placeholder="+996"></label>
+					</div>
+					<h2>Доступ к порталу</h2>
+					<dl id="profileAccess"></dl>
+					<button type="submit">Сохранить</button>
+				</form>
 			</section>
 			<section id="workspacePending" class="card narrow" hidden>
 				<h2>Заявки на доступ</h2>
@@ -144,10 +167,6 @@
 					</button>
 				</div>
 				<div id="dashboard">
-					<details id="ownContactCard" class="card">
-						<summary>Мои контактные данные</summary>
-						<div id="ownContactDetails"></div>
-					</details>
 					<!-- Пожелания сотрудников на выбранный период. -->
 					<section id="availability" class="card availability-card" hidden="">
 						<details class="availability-details">
@@ -172,11 +191,11 @@
 						<!-- Левая колонка: личный график, состав смены и задачи. -->
 						<div class="dashboard-left">
 							<section id="myShiftsCard" class="card personal-card" hidden="">
-								<span class="tag">Обзор</span>
 								<h2>Мои смены</h2>
-								<p>Смены на выбранный период</p>
-								<div id="mySchedule"></div>
-								<p class="hint">
+								<p id="myScheduleStatus" role="status" hidden></p>
+								<button id="retryMySchedule" class="secondary" type="button" hidden>Повторить загрузку</button>
+								<div id="mySchedule" hidden></div>
+								<p id="myScheduleLegend" class="hint" hidden>
 									У — утро · В — вечер · Д — день · У/В — полный день · — выходной
 								</p>
 							</section>

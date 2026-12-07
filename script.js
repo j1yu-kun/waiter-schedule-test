@@ -487,6 +487,8 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 	const oldLatest = versions.find((v) => v.period_id === p?.id);
 	const selected = $('#versionSelect').value;
 	periodLoading = true;
+	showPersonalScheduleState('Загружаем смены…');
+	let readingSchedule = true;
 	editorLoading = !preserveEditor;
 	if (!preserveEditor) {
 		editorPeriod = null;
@@ -505,7 +507,8 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 			$('#versionLabel').hidden = true;
 			$('#versionSelect').replaceChildren();
 			$('#scheduleGrid').replaceChildren();
-			$('#mySchedule').innerHTML = renderTemplate('tpl-load-period-p');
+			showPersonalScheduleState('График на выбранный период ещё не опубликован');
+			readingSchedule = false;
 			renderRequestState();
 			if (!preserveEditor) {
 				draft = [];
@@ -582,12 +585,19 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 				$('#syncFeedback').hidden = false;
 			}
 			renderSchedule();
+			readingSchedule = false;
 			renderRequestState();
 			if (!preserveEditor && visibleAdminView('schedule')) await ensureScheduleEditor();
 		}
 		if (daily && current()) {
 			await refreshHomeDaily();
 		}
+	} catch (error) {
+		if (current() && readingSchedule) {
+			showPersonalScheduleState('Не удалось загрузить смены. Проверьте соединение и попробуйте ещё раз.', true);
+			if (me.role === 'staff' && !preserveEditor) return;
+		}
+		throw error;
 	} finally {
 		if (request === periodRequest) {
 			periodLoading = false;
@@ -630,6 +640,15 @@ $('#toggleRequests').onclick = run(async () => {
 
 // Реализация назначается в блоке зон до запуска авторизации.
 let renderToday;
+function showPersonalScheduleState(message, retry = false) {
+	const status = $('#myScheduleStatus');
+	status.textContent = message;
+	status.hidden = !message;
+	$('#mySchedule').hidden = !!message;
+	$('#myScheduleLegend').hidden = !!message;
+	$('#retryMySchedule').hidden = !retry;
+}
+$('#retryMySchedule').onclick = run(() => loadPeriod());
 /* Отображение выбранной публикации и личного календаря сотрудника. */
 function renderSchedule() {
 	let id = Number($('#versionSelect').value);
@@ -649,9 +668,13 @@ let chosen =
 				.filter((x) => x.version_id === latest.id && x.user_id === me.id)
 				.sort((a, b) => a.day.localeCompare(b.day))
 		: [];
-	$('#mySchedule').innerHTML = !latest
-		? renderTemplate('tpl-render-schedule-p-2')
-		: renderTemplate('tpl-render-schedule-div-2', {
+	if (!mine.length) {
+		showPersonalScheduleState(latest ? 'У вас нет назначенных смен на выбранный период' :
+			'График на выбранный период ещё не опубликован');
+		return;
+	}
+	showPersonalScheduleState('');
+	$('#mySchedule').innerHTML = renderTemplate('tpl-render-schedule-div-2', {
 				days: dates
 					.map((d) => {
 						let x = mine.find((r) => r.day === d);
@@ -723,6 +746,11 @@ let authRetryDelay = 2000, authFailures = 0, activeBishkekDate;
 
 function displayLogin(message) {
 	$('#tenantControls').hidden = true;
+	$('#profileView').hidden = true;
+	$('#accountMenu').open = false;
+	$('#profileForm').reset();
+	$('#profileAccess').replaceChildren();
+	showLoginForm();
 	$('#directJoin').hidden = true;
 	$('#workspacePending').hidden = true;
 	$('#sessionStatus').hidden = true;
@@ -1036,6 +1064,7 @@ async function enter(profile) {
 	showSessionStatus('Загружаем данные портала…');
 	me = profile;
 	$('#account').textContent = me.name;
+	$('#account').title = me.name;
 	$('#adminTab').hidden = me.role !== 'admin';
 	$('#myShiftsCard').hidden = me.role !== 'staff';
 	try {
@@ -1076,9 +1105,8 @@ function routeInvite(kind) {
 function adminInviteFromRoute() { return routeInvite('invite'); }
 async function openRegistrationForm(slug = '') {
 	const isAdminInvite = Boolean(adminInviteFromRoute() || routeInvite('moderator-invite'));
-	const hasLink = slug || isAdminInvite || Boolean(routeInvite('join'));
-	$('#registerInvite').required = !hasLink;
-	$('#registerInvite').closest('label').hidden = !!hasLink;
+	if (!slug && !isAdminInvite && !routeInvite('join')) return showLoginForm();
+	$('#authTitle').textContent = 'Регистрация';
 	$('#registerName').required = !slug;
 	$('#registerName').closest('label').hidden = !!slug;
 	$('#workspaceFields').hidden = !slug;
@@ -1097,18 +1125,29 @@ async function openRegistrationForm(slug = '') {
 	$('#showRegister').hidden = true;
 	$('#registerForm').hidden = false;
 	$('#registerSubmit').disabled = !!slug;
+	const availability = $('#registrationAvailability');
+	availability.hidden = !slug;
 	if (slug) {
+		availability.textContent = 'Загружаем филиалы…';
+		optionList($('#registerBranch'), [], 'Выберите филиал');
 		const visit = routeVisit;
-		const branches = check(await db.rpc('workspace_registration_branches', { requested_slug: slug }));
-		if (visit !== routeVisit) return;
-		optionList($('#registerBranch'), branches, branches.length ? 'Выберите филиал' : 'Регистрация закрыта');
-		$('#registerSubmit').disabled = !branches.length;
+		try {
+			const branches = check(await db.rpc('workspace_registration_branches', { requested_slug: slug }));
+			if (visit !== routeVisit || $('#registerForm').hidden) return;
+			optionList($('#registerBranch'), branches, 'Выберите филиал');
+			availability.textContent = branches.length ? '' : 'В этой организации пока нет филиалов с открытой регистрацией.';
+			availability.hidden = !!branches.length;
+			$('#registerSubmit').disabled = !branches.length;
+		} catch {
+			if (visit === routeVisit) availability.textContent = 'Не удалось загрузить филиалы. Откройте форму ещё раз.';
+		}
 	}
 }
 function showLoginForm() {
+	$('#authTitle').textContent = 'Вход';
 	$('#registerForm').hidden = true;
 	$('#loginForm').hidden = false;
-	$('#showRegister').hidden = false;
+	$('#showRegister').hidden = !(decodePortalRoute().slug || adminInviteFromRoute() || routeInvite('moderator-invite') || routeInvite('join'));
 }
 $('#showRegister').onclick = run(() => {
 	const { slug } = decodePortalRoute();
@@ -1125,13 +1164,15 @@ $('#registerForm').onsubmit = run(async (e) => {
 	e.preventDefault();
 	const { slug } = decodePortalRoute();
 	const name = $('#registerName').value.trim();
+	const branchInvite = routeInvite('join');
+	if (!slug && !(branchInvite || adminInviteFromRoute() || routeInvite('moderator-invite'))) return showLoginForm();
 	if (!slug && name.length < 2) throw Error('Введите имя и фамилию.');
 	const password = $('#registerPassword').value;
 	const workspaceApplication = slug ? {
 		slug, branch_id: $('#registerBranch').value,
 		surname: $('#registerSurname').value.trim(), given_name: $('#registerGivenName').value.trim(),
 		patronymic: $('#registerPatronymic').value.trim(), gender: $('#registerGender').value,
-		phone: $('#registerPhone').value.trim(),
+		phone: formattedPortalPhone($('#registerPhone').value),
 	} : null;
 	if (workspaceApplication && tenantUser) {
 		check(await db.rpc('apply_to_workspace', { payload: workspaceApplication }));
@@ -1149,7 +1190,7 @@ $('#registerForm').onsubmit = run(async (e) => {
 		options: {
 			data: workspaceApplication ? { workspace_application: workspaceApplication } : {
 				...(moderatorInvite ? { moderator_invite: moderatorInvite } :
-					adminInvite ? { admin_invite: adminInvite } : { branch_invite: routeInvite('join') || $('#registerInvite').value.trim() }),
+					adminInvite ? { admin_invite: adminInvite } : { branch_invite: branchInvite }),
 				name,
 			},
 		},
@@ -1247,11 +1288,36 @@ $('#issueInvite').onclick = run(async () => {
 	input.select();
 });
 $('#refreshRequests').onclick = run(loadRegistrationRequests);
-$('#ownContactCard').addEventListener('toggle', run(async () => {
-	if (!$('#ownContactCard').open) return;
-	await import('./views/employees.js');
-	await window.loadOwnContact();
-}));
+function formattedPortalPhone(value) {
+	const phone = value.trim().replace(/[ ()-]/g, '');
+	if (!phone) return '';
+	if (/^0?\d{9}$/.test(phone)) return '+996' + phone.slice(-9);
+	if (!/^\+[1-9]\d{7,14}$/.test(phone)) throw Error('Введите телефон с кодом страны, например +996 555 123 456.');
+	return phone;
+}
+let profileReturn;
+$('#openProfile').onclick = () => {
+	if (portalRoute() !== 'home/profile') profileReturn = portalRoute() || (me ? 'home' : '');
+	$('#accountMenu').open = false;
+	navigatePortal('home/profile');
+};
+$('#profileBack').onclick = () => navigatePortal(profileReturn ??
+	(tenantData.platform_admin ? 'platform' : !me && tenantData.organizations.some(org => org.moderator) ? 'organization' : 'home'));
+for (const menu of [$('#accountMenu'), $('#notificationCenter')]) {
+	menu.addEventListener('toggle', () => {
+		if (menu.open) {
+			const other = menu.id === 'accountMenu' ? $('#notificationCenter') : $('#accountMenu');
+			other.open = false;
+		}
+	});
+	document.addEventListener('click', event => { if (menu.open && !menu.contains(event.target)) menu.open = false; });
+	menu.addEventListener('keydown', event => {
+		if (event.key === 'Escape' && menu.open) {
+			menu.open = false;
+			menu.querySelector('summary').focus();
+		}
+	});
+}
 $('#loginForm').onsubmit = run(async (e) => {
 	e.preventDefault();
 	const password = $('#password').value;

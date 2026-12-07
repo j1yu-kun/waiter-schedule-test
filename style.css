@@ -15,15 +15,14 @@ body {
 }
 /* 02. Шапка и фирменный блок */
 header {
-	min-height: 70px;
+	min-height: 60px;
 	background: #fff;
 	border-bottom: 1px solid #e5ebe3;
-	display: flex;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
 	align-items: center;
-	justify-content: space-between;
-	flex-wrap: wrap;
-	gap: 10px;
-	padding: 8px max(5%, calc((100% - 1100px) / 2));
+	gap: 12px 28px;
+	padding: 9px max(20px, calc((100% - 1060px) / 2));
 }
 .brand {
 	display: flex;
@@ -35,6 +34,7 @@ header {
 	font-size: 15px;
 	font-weight: 800;
 	letter-spacing: 0.1em;
+	white-space: nowrap;
 }
 .brand small {
 	display: block;
@@ -87,6 +87,44 @@ p {
 .narrow {
 	max-width: 440px;
 	margin: 70px auto;
+}
+#workspaceLanding {
+	margin: 26px auto 0;
+	text-align: center;
+}
+#workspaceLanding h1 { font-size: clamp(24px, 5vw, 32px); overflow-wrap: anywhere; }
+#workspaceLogo, #workspaceFallback { vertical-align: middle; }
+#workspaceFallback { font-size: 26px; }
+#workspaceLanding:has(#workspaceActions[hidden]) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding-block: 12px;
+}
+#workspaceLanding:has(#workspaceActions[hidden]) h1 { margin: 0; font-size: 20px; }
+#workspaceLanding:has(#workspaceActions[hidden]) img { width: 34px; height: 34px; object-fit: contain; }
+#workspaceActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 16px; }
+#workspaceActions a {
+	border-radius: 10px;
+	padding: 9px 14px;
+	background: #edf3ed;
+	color: #275840;
+	font-weight: 700;
+	text-decoration: none;
+}
+#login { margin: 26px auto; }
+#login h1, #profileView h1 { font-size: clamp(25px, 5vw, 32px); }
+.profile-card { max-width: 720px; margin-inline: auto; }
+.profile-fields { display: grid; gap: 0 18px; margin-bottom: 20px; }
+.profile-fields label { margin: 8px 0; }
+#profileAccess { display: grid; gap: 4px 16px; margin-bottom: 20px; }
+#profileAccess dt { font-weight: 750; }
+#profileAccess dd { margin: 0; padding-bottom: 8px; overflow-wrap: anywhere; }
+#profileAccess ul { margin: 0; padding-inline-start: 18px; }
+@media (min-width: 640px) {
+	.profile-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	#profileAccess { grid-template-columns: auto minmax(0, 1fr); }
 }
 label {
 	display: block;
@@ -1040,13 +1078,6 @@ body:has(dialog[open]) {
 	.brand span {
 		font-size: 13px;
 	}
-	#account {
-		font-size: 12px;
-		max-width: 45%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	.hero {
 		align-items: center;
 	}
@@ -1191,17 +1222,75 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 	background: #fff2dc;
 	color: #684521;
 	font-weight: 700;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px 16px;
 }
-#tenantControls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; max-width: 100%; }
-#tenantMessage { overflow-wrap: anywhere; }
-#tenantControls label { max-width: 24rem; }
-#tenantControls [hidden], #tenantControls[hidden] { display: none; }
-#notificationCenter { position: relative; }
-#notificationCenter summary { cursor: pointer; padding: 8px; }
-.notification-panel {
+#tenantControls {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 12px 24px;
+	align-items: center;
+	min-width: 0;
+}
+.header-context { display: grid; min-width: 0; gap: 4px; }
+#tenantMessage { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.context-in-picker #tenantMessage {
 	position: absolute;
+	width: 1px;
+	height: 1px;
+	clip-path: inset(50%);
+}
+#branchPickerLabel { margin: 0; min-width: 0; }
+#branchPicker { margin: 0; padding: 5px 8px; height: 32px; font-size: 13px; text-overflow: ellipsis; }
+.header-actions { display: flex; align-items: center; gap: 8px; min-width: 0; position: relative; }
+.header-actions details > summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	list-style: none;
+	border-radius: 10px;
+	padding: 8px;
+	min-height: 40px;
+}
+.header-actions details > summary::-webkit-details-marker { display: none; }
+#notificationCenter > summary { width: 40px; justify-content: center; position: relative; }
+#notificationCount {
+	position: absolute;
+	inset: 0 0 auto auto;
+	min-width: 16px;
+	padding: 2px 4px;
+	font-size: 10px;
+	line-height: 1.15;
+}
+.header-actions details > summary:hover,
+.header-actions details[open] > summary { background: #edf3ed; }
+#account { display: block; max-width: clamp(7rem, 19vw, 14rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; }
+.account-chevron {
+	width: 7px;
+	height: 7px;
+	border: solid currentColor;
+	border-width: 0 1.5px 1.5px 0;
+	transform: translateY(-2px) rotate(45deg);
+}
+#accountMenu[open] .account-chevron { transform: translateY(2px) rotate(225deg); }
+.account-actions, .notification-panel {
+	position: absolute;
+	top: calc(100% + 6px);
 	inset-inline-end: 0;
 	z-index: 5;
+	background: white;
+	border: 1px solid #dbe5dc;
+	box-shadow: 0 6px 25px #273a1a18;
+	border-radius: 14px;
+	margin: 0;
+}
+.account-actions { display: grid; padding: 6px; min-width: 192px; gap: 3px; }
+.account-actions button { text-align: start; background: transparent; }
+.account-actions button:hover { background: #edf3ed; }
+.notification-panel {
 	width: min(23rem, calc(100vw - 28px));
 	max-height: 70vh;
 	overflow: auto;
@@ -1210,8 +1299,11 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 .notification-panel li { padding: 10px 0; border-bottom: 1px solid #e5ebe3; }
 .notification-panel li p { margin: 6px 0; }
 @media (max-width: 700px) {
-	#notificationCenter { position: static; }
-	.notification-panel { inset-inline-end: 14px; }
+	header { gap: 4px 8px; }
+	#tenantControls { display: contents; }
+	.header-context { grid-column: 1 / -1; grid-row: 2; padding-block: 2px; }
+	.header-actions { grid-column: 2; grid-row: 1; justify-self: end; }
+	#account { max-width: min(29vw, 9rem); }
 }
 .management-card, .management-detail {
 	border: 1px solid #cad8cd;

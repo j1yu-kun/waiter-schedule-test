@@ -1,3 +1,4 @@
+(() => {
 const moduleLabels = { schedule: 'Графики', tasks: 'Задачи', zones: 'Зоны' };
 const actionLabels = {
 	create_org: 'Создание организации', create_branch: 'Создание филиала',
@@ -222,3 +223,4 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		panel.append(journal);
 	}
 };
+})();
