@@ -332,6 +332,7 @@ function renderDraft() {
 							shift: s,
 						});
 					draftDirty = true;
+					storeLocalDraft();
 					renderDraft();
 				}),
 		);
@@ -340,6 +341,31 @@ function renderDraft() {
 function periodPreferenceKey() {
 	return 'waiter:period:' + new URL(config.url).hostname + ':' + me.id + ':' + activeBranch;
 }
+function localDraftKey(id = period()?.id) {
+	return id && me?.role === 'admin' && activeBranch
+		? 'waiter:draft:' + [config.url, me.id, activeBranch, id].join(':') : '';
+}
+function storeLocalDraft(id) {
+	const key = localDraftKey(id);
+	try {
+		if (!key) return false;
+		sessionStorage.setItem(key, JSON.stringify({ rows: draft, baseVersion: draftBaseVersion }));
+		return true;
+	} catch {
+		return false;
+	}
+}
+function readLocalDraft() {
+	try {
+		const value = JSON.parse(sessionStorage.getItem(localDraftKey()));
+		return value && Array.isArray(value.rows) ? value : null;
+	} catch {
+		return null;
+	}
+}
+function discardLocalDraft() {
+	try { sessionStorage.removeItem(localDraftKey()); } catch {}
+}
 function rememberPeriod() {
 	const value = $('#periodSelect').value;
 	if (me && value) {
@@ -347,13 +373,22 @@ function rememberPeriod() {
 	}
 }
 async function refresh(options) {
-	profiles = check(await db.rpc('branch_directory')).map(p => ({...p, role:p.role === 'branch_admin' ? 'admin' : p.role}));
- if(me?.role==='admin') optionList($('#staffMembership'),profiles.filter(p=>p.role==='staff'),'Выберите сотрудника');
-	periods = check(
-		await db.from('periods').select('*').order('start_date', {
-			ascending: false,
-		}),
-	);
+	const epoch = sessionEpoch;
+	const [directory, periodRows] = await Promise.all([
+		db.rpc('branch_directory'),
+		db.from('periods').select('*').order('start_date', { ascending: false }),
+	]);
+	if (epoch !== sessionEpoch) return;
+	profiles = check(directory).map(p => ({...p, role:p.role === 'branch_admin' ? 'admin' : p.role}));
+ if (me?.role === 'admin') {
+		optionList($('#staffMembership'), profiles.filter(person => person.role === 'staff'), 'Выберите сотрудника');
+		$('#branchRoster').replaceChildren(...profiles.map(person => {
+			const item = document.createElement('li');
+			item.textContent = person.name + (person.role === 'admin' ? ' · администратор' : ' · сотрудник');
+			return item;
+		}));
+	}
+	periods = check(periodRows);
 	let current = options?.initial ? '' : $('#periodSelect').value;
 	if (!current && me) {
 		try { current = localStorage.getItem(periodPreferenceKey()) || ''; } catch {}
@@ -383,6 +418,65 @@ async function refresh(options) {
 let periodRequest = 0;
 let periodLoading = false, editorLoading = false;
 let draftBaseVersion = null;
+let editorPeriod = null;
+let editorRequest = 0;
+let homeDailyStale = true;
+
+async function refreshHomeDaily() {
+	const epoch = sessionEpoch;
+	const daily = dailyScheduleReader();
+	homeDailyStale = false;
+	try {
+		await Promise.all([renderToday({ daily }), portalModule('tasks') && loadTasks({ daily })]);
+	} catch (error) {
+		if (epoch === sessionEpoch) homeDailyStale = true;
+		throw error;
+	}
+}
+
+async function ensureScheduleEditor() {
+	const p = period();
+	if (me?.role !== 'admin' || !p || editorPeriod === p.id) return;
+	const request = ++editorRequest;
+	const epoch = sessionEpoch;
+	const current = () => request === editorRequest && epoch === sessionEpoch && period()?.id === p.id;
+	editorLoading = true;
+	for (const id of ['generate', 'publish', 'saveDraft']) $('#' + id).disabled = true;
+	try {
+		const [available, saved] = await Promise.all([
+			db.from('availability').select('*').eq('period_id', p.id).then(check),
+			db.from('schedule_drafts').select('*').eq('period_id', p.id).maybeSingle().then(check),
+		]);
+		if (!current()) return;
+		prefs = available;
+		editorPeriod = p.id;
+		if (!draftDirty) {
+			draft = saved?.rows.filter(row => profiles.some(person => person.id === row.user_id && person.role === 'staff')) || [];
+			draftExists = Boolean(saved);
+		}
+		if (draftExists) renderDraft();
+	} finally {
+		if (current()) {
+			editorLoading = false;
+			editorButtons();
+		}
+	}
+}
+function editorButtons() {
+	const disabled = publishing || editorLoading || (Boolean(period()) && editorPeriod !== period().id);
+	for (const id of ['generate', 'publish', 'saveDraft']) $('#' + id).disabled = disabled;
+}
+
+async function readPages(query, current) {
+	const rows = [];
+	const pageSize = 500;
+	for (let offset = 0; current(); offset += pageSize) {
+		const page = check(await query(offset, offset + pageSize - 1));
+		rows.push(...page);
+		if (page.length < pageSize) break;
+	}
+	return rows;
+}
 
 /* Scheduled refreshes update published data and leave the local editor alone. */
 async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
@@ -394,7 +488,11 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 	const selected = $('#versionSelect').value;
 	periodLoading = true;
 	editorLoading = !preserveEditor;
-	if (editorLoading) $('#publish').disabled = true;
+	if (!preserveEditor) {
+		editorPeriod = null;
+		editorRequest++;
+		editorButtons();
+	}
 	try {
 		syncPeriodNavigation();
 		if (!p) {
@@ -419,24 +517,31 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 				renderAvailability();
 			}
 		} else {
-			const [loadedVersions, loadedPrefs, saved] = await Promise.all([
-				db.from('schedule_versions').select('*').order('id', { ascending: false }).then(check),
-				preserveEditor ? prefs : db.from('availability').select('*').eq('period_id', p.id).then(check),
-				preserveEditor || me.role !== 'admin' ? null :
-					db.from('schedule_drafts').select('*').eq('period_id', p.id).maybeSingle().then(check),
+			const start = dayAdd(p.start_date, -7), end = dayAdd(p.end_date, 7);
+			const nearby = periods.filter(item => item.start_date <= end && item.end_date >= start);
+			const [loadedVersions, loadedPrefs] = await Promise.all([
+				readPages((from, to) => db.from('schedule_versions').select('*')
+					.in('period_id', nearby.map(item => item.id))
+					.order('id', { ascending: false }).range(from, to), current),
+				preserveEditor ? prefs : me.role === 'staff' && p.requests_open
+					? db.from('availability').select('*').eq('period_id', p.id).then(check) : [],
 			]);
 			if (!current()) return;
 
+			const firstVersion = new Set();
+			const relevantVersions = loadedVersions.filter(version => {
+				const latest = !firstVersion.has(version.period_id);
+				firstVersion.add(version.period_id);
+				return latest || (me.role === 'admin' && version.period_id === p.id);
+			});
 			const rows = [];
-			const pageSize = 500;
-			for (let offset = 0; ; offset += pageSize) {
-				const page = check(await db.from('assignments').select('*')
-					.gte('day', dayAdd(p.start_date, -7)).lte('day', dayAdd(p.end_date, 7))
+			for (let startIndex = 0; startIndex < relevantVersions.length; startIndex += 100) {
+				const ids = relevantVersions.slice(startIndex, startIndex + 100).map(version => version.id);
+				rows.push(...await readPages((from, to) => db.from('assignments').select('*')
+					.in('version_id', ids).gte('day', start).lte('day', end)
 					.order('version_id', { ascending: true }).order('day', { ascending: true })
-					.order('user_id', { ascending: true }).range(offset, offset + pageSize - 1));
+					.order('user_id', { ascending: true }).range(from, to), current));
 				if (!current()) return;
-				rows.push(...page);
-				if (page.length < pageSize) break;
 			}
 			const latestByPeriod = new Map();
 			const periodByVersion = new Map();
@@ -463,10 +568,11 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 				localVersions.some((v) => String(v.id) === selected)) $('#versionSelect').value = selected;
 
 			if (!preserveEditor) {
-				draft = saved?.rows.filter((row) => profiles.some((p) => p.id === row.user_id && p.role === 'staff')) || [];
-				draftDirty = false;
-				draftExists = Boolean(saved);
-				draftBaseVersion = localVersions[0]?.id ?? null;
+				const local = me.role === 'admin' ? readLocalDraft() : null;
+				draft = local?.rows.filter((row) => profiles.some((p) => p.id === row.user_id && p.role === 'staff')) || [];
+				draftDirty = Boolean(local);
+				draftExists = draftDirty;
+				draftBaseVersion = local ? local.baseVersion : localVersions[0]?.id ?? null;
 				$('#draftGrid').replaceChildren();
 				$('#draftInfo').replaceChildren();
 				if (draftExists) renderDraft();
@@ -477,15 +583,16 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 			}
 			renderSchedule();
 			renderRequestState();
+			if (!preserveEditor && visibleAdminView('schedule')) await ensureScheduleEditor();
 		}
 		if (daily && current()) {
-			await Promise.all([renderToday(), loadTasks()]);
+			await refreshHomeDaily();
 		}
 	} finally {
 		if (request === periodRequest) {
 			periodLoading = false;
 			editorLoading = false;
-			if (!publishing) $('#publish').disabled = false;
+			editorButtons();
 			queuePortalSync();
 		}
 	}
@@ -599,6 +706,7 @@ $('#editPublished').onclick = () => {
 		return;
 	}
 	draftDirty = true;
+	storeLocalDraft();
 	renderDraft();
 	notice('Актуальный график скопирован в черновик.');
 };
@@ -626,8 +734,12 @@ function displayLogin(message) {
 
 function stopSession(message) {
 	activeBranch=tenantUser=tenantRole=''; supportReady=false;
+	tenantData = null;
+	$('#managementView').hidden = true;
+	$('#managementView').replaceChildren();
 	sessionEpoch++;
 	periodRequest++;
+	homeDailyStale = true;
 	clearTimeout(authTimer);
 	clearTimeout(syncTimer);
 	clearInterval(healthTimer);
@@ -650,7 +762,8 @@ function stopSession(message) {
 	draftBaseVersion = null;
 	prefs = [];
 	availabilityDirty = false;
-	$('#dashboardButton').click();
+	$('#tenantControls').hidden = true;
+	$('#supportBanner').hidden = true;
 	displayLogin(message);
 }
 
@@ -720,8 +833,15 @@ async function flushPortalSync() {
 		else if (schedule) await loadPeriod({ preserveEditor: true, daily: false });
 		if (epoch !== sessionEpoch) return;
 		const jobs = [];
-		if (schedule || topics.has('tasks')) jobs.push(loadTasks({ preserveEditor: true }));
-		if (schedule || topics.has('zones')) jobs.push(renderToday({ propagate: true }));
+		const daily = dailyScheduleReader();
+		const tasks = portalModule('tasks') && (schedule || topics.has('tasks'));
+		const zones = schedule || topics.has('zones');
+		if ($('#dashboard').hidden || $('#app').hidden) {
+			if (tasks || zones) homeDailyStale = true;
+		} else {
+			if (tasks) jobs.push(loadTasks({ preserveEditor: true, daily }));
+			if (zones) jobs.push(renderToday({ propagate: true, daily }));
+		}
 		await Promise.all(jobs);
 		if (epoch !== sessionEpoch) return;
 		if (schedule || topics.has('tasks')) document.dispatchEvent(new Event('portal:remote-tasks'));
@@ -772,6 +892,15 @@ async function reconcileSession() {
 			return;
 		}
 		const { user } = result.data.session;
+		const invitation = adminInviteFromRoute() || user.user_metadata?.admin_invite;
+		if (invitation && !checkedAdminInvites.has(user.id + ':' + invitation)) {
+			const result = await db.rpc('accept_branch_admin_invite', { token: invitation });
+			if (epoch !== sessionEpoch) return;
+			checkedAdminInvites.add(user.id + ':' + invitation);
+			if (result.error) notice('Приглашение: ' + result.error.message);
+			else if (result.data) localStorage.setItem(prefKey(user.id), result.data);
+			if (adminInviteFromRoute()) history.replaceState(null, '', location.pathname + location.search + '#/home');
+		}
 		const role = await resolveTenant(user, epoch);
 		if (!role || epoch !== sessionEpoch) return;
 		const profile = await db.from('profiles').select('id,name').eq('id', user.id).maybeSingle();
@@ -783,13 +912,13 @@ async function reconcileSession() {
 		}
 		authRetryDelay = 2000;
 		authFailures = 0;
-		profile.data.role = role;
-		if (!me || me.id !== profile.data.id || me.role !== profile.data.role) {
+		const portalProfile = { ...profile.data, role };
+		if (!me || me.id !== portalProfile.id || me.role !== portalProfile.role) {
 			if (me) {
 				location.reload();
 				return;
 			}
-			await enter(profile.data);
+			await enter(portalProfile);
 		} else {
 			await readPortalRevisions();
 			const today = bishkekToday();
@@ -880,16 +1009,17 @@ async function enter(profile) {
 	$('#adminTab').hidden = me.role !== 'admin';
 	$('#myShiftsCard').hidden = me.role !== 'staff';
 	try {
-		await readPortalRevisions();
 		pendingTopics.clear();
 		activeBishkekDate = bishkekToday();
-		await refresh({ initial: true });
-		if (epoch !== sessionEpoch) return;
-		if (me.role === 'admin') await loadRegistrationRequests();
+		const route = portalRoute();
+		const daily = !(me.role === 'admin' && route.startsWith('admin/')) &&
+			route !== 'platform' && route !== 'organization';
+		await Promise.all([readPortalRevisions(), refresh({ initial: true, daily })]);
 		if (epoch !== sessionEpoch) return;
 		$('#sessionStatus').hidden = true;
 		$('#app').hidden = false;
 		startPortalSync();
+		void applyPortalRoute();
 	} catch (error) {
 		if (epoch === sessionEpoch) me = null;
 		throw error;
@@ -906,7 +1036,19 @@ function run(fn) {
 		}
 	};
 }
+const checkedAdminInvites = new Set();
+function routeInvite(kind) {
+	const [action, token, extra] = portalRoute().split('/');
+	return action === kind && !extra && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(token || '')
+		? token : '';
+}
+function adminInviteFromRoute() { return routeInvite('invite'); }
 $('#showRegister').onclick = () => {
+	const isAdminInvite = Boolean(adminInviteFromRoute());
+	const hasLink = isAdminInvite || Boolean(routeInvite('join'));
+	$('#registerInvite').required = !hasLink;
+	$('#registerInvite').closest('label').hidden = hasLink;
+	$('#registerSubmit').textContent = isAdminInvite ? 'Создать аккаунт' : 'Отправить заявку';
 	$('#loginForm').hidden = true;
 	$('#showRegister').hidden = true;
 	$('#registerForm').hidden = false;
@@ -922,12 +1064,13 @@ $('#registerForm').onsubmit = run(async (e) => {
 	if (name.length < 2) throw Error('Введите имя и фамилию.');
 	const password = $('#registerPassword').value;
 	$('#registerPassword').value = '';
+	const adminInvite = adminInviteFromRoute();
 	let result = await db.auth.signUp({
 		email: $('#registerEmail').value.trim(),
 		password,
 		options: {
 			data: {
-				branch_invite: $('#registerInvite').value.trim(),
+				...(adminInvite ? { admin_invite: adminInvite } : { branch_invite: routeInvite('join') || $('#registerInvite').value.trim() }),
 				name,
 			},
 		},
@@ -938,17 +1081,20 @@ $('#registerForm').onsubmit = run(async (e) => {
 	$('#loginForm').hidden = false;
 	$('#showRegister').hidden = false;
 	notice(
+		adminInvite ? 'Подтвердите почту по ссылке из письма и войдите в аккаунт.' :
 		'Заявка отправлена. Если требуется подтверждение почты, проверьте письмо. После этого дождитесь одобрения администратора.',
 	);
 });
 /* Заявки регистрации и действия администратора по выдаче доступа. */
 async function loadRegistrationRequests() {
 	if (me?.role !== 'admin') return;
+	const epoch = sessionEpoch;
 	let requests = check(
 		await db.from('registration_requests').select('*').order('created_at', {
 			ascending: false,
 		}),
 	);
+	if (epoch !== sessionEpoch) return;
 	$('#registrationCount').textContent = requests.length;
 	let el = $('#registrationRequests');
 	el.innerHTML = requests.length
@@ -1000,7 +1146,17 @@ $('#revokeStaff').onsubmit = run(async event=>{
  await refresh({preserveEditor:true});
  notice('Доступ сотрудника к филиалу отозван.');
 });
-$('#issueInvite').onclick = run(async () => { $('#issuedInvite').textContent = check(await db.rpc('issue_branch_invite')); });
+$('#issueInvite').onclick = run(async () => {
+	const token = check(await db.rpc('issue_branch_invite'));
+	const url = new URL(location.pathname, location.origin);
+	url.hash = '/join/' + token;
+	const input = document.createElement('input');
+	input.readOnly = true;
+	input.value = url.href;
+	input.setAttribute('aria-label', 'Ссылка-приглашение сотрудника');
+	$('#issuedInvite').replaceChildren(input);
+	input.select();
+});
 $('#tenantLogout').onclick = () => $('#logout').click();
 $('#refreshRequests').onclick = run(loadRegistrationRequests);
 $('#loginForm').onsubmit = run(async (e) => {
@@ -1021,35 +1177,26 @@ $('#logout').onclick = run(async () => {
 		location.reload();
 	}
 });
-$('#dashboardButton').onclick = () => {
-	$('#dashboard').hidden = false;
-	$('#admin').hidden = true;
-	$('#dashboardButton').setAttribute('aria-pressed', 'true');
-	$('#adminTab').setAttribute('aria-pressed', 'false');
-};
-$('#adminTab').onclick = () => {
-	$('#dashboard').hidden = true;
-	$('#admin').hidden = false;
-	$('#dashboardButton').setAttribute('aria-pressed', 'false');
-	$('#adminTab').setAttribute('aria-pressed', 'true');
-	syncPeriodNavigation();
-};
+$('#dashboardButton').onclick = () => navigatePortal('home');
+$('#adminTab').onclick = () => navigatePortal('admin/schedule');
 let selectedPeriod = '';
 $('#periodSelect').addEventListener('focus', () => {
 	selectedPeriod = $('#periodSelect').value;
 });
 $('#periodSelect').onchange = run(async () => {
-	if (draftDirty && !confirm('Есть несохранённые правки черновика. Перейти без сохранения?')) {
+	if (draftDirty && !storeLocalDraft(selectedPeriod)) {
+		notice('Не удалось сохранить черновик для перехода. Сохраните его в редакторе.');
 		$('#periodSelect').value = selectedPeriod;
 		syncPeriodNavigation();
 		return;
 	}
 	rememberPeriod();
-	await loadPeriod();
+	await loadPeriod({ daily: false });
+	if (visibleAdminView('tasks')) syncTaskEditorDate();
 	selectedPeriod = $('#periodSelect').value;
 });
 window.addEventListener('beforeunload', (e) => {
-	if (draftDirty) {
+	if (draftDirty && !storeLocalDraft()) {
 		e.preventDefault();
 		e.returnValue = '';
 	}
@@ -1202,17 +1349,23 @@ $('#generate').onclick = run(async () => {
 	draftBaseVersion = versions.find((v) => v.period_id === period()?.id)?.id ?? null;
 	draft = best;
 	draftDirty = true;
+	storeLocalDraft();
 	renderDraft();
 	notice('Черновик составлен. Проверьте его и исправьте при необходимости.');
 });
 $('#saveDraft').onclick = run(async () => {
 	if (editorLoading) return;
-	if (!period()) throw Error('Сначала выберите период.');
+	const id = period()?.id;
+	if (!id) throw Error('Сначала выберите период.');
+	const epoch = sessionEpoch;
+	const key = localDraftKey(id);
+	const snapshot = JSON.stringify(draft);
+	const pending = sessionStorage.getItem(key);
 	check(
 		await db.from('schedule_drafts').upsert(
 			{
-				period_id: period().id,
-				rows: draft,
+				period_id: id,
+				rows: JSON.parse(snapshot),
 				updated_at: new Date().toISOString(),
 			},
 			{
@@ -1220,6 +1373,8 @@ $('#saveDraft').onclick = run(async () => {
 			},
 		),
 	);
+	if (sessionStorage.getItem(key) === pending) sessionStorage.removeItem(key);
+	if (epoch !== sessionEpoch || id !== period()?.id || JSON.stringify(draft) !== snapshot) return;
 	draftDirty = false;
 	draftExists = true;
 	notice('Черновик сохранён.');
@@ -1288,6 +1443,7 @@ $('#publish').onclick = run(async () => {
 		}
 
 		clearRequest();
+		discardLocalDraft();
 		draftDirty = false;
 		draftExists = true;
 		$('#publicationStatus').hidden = false;
@@ -1382,17 +1538,8 @@ function taskGroups(tasks, prefix, editable = false) {
 		})
 		.join('');
 }
-async function loadTasks({ preserveEditor = false } = {}) {
-	const token = ++tasksRequest;
-	const card = $('#tasksCard'),
-		list = $('#taskList');
-	rememberDisclosures(list);
-	if (!me) {
-		card.hidden = true;
-		list.replaceChildren();
-		return;
-	}
-	if (me.role === 'admin' && !preserveEditor) {
+function syncTaskEditorDate() {
+	if (visibleAdminView('tasks')) {
 		const p = period();
 		if (
 			p &&
@@ -1407,6 +1554,32 @@ async function loadTasks({ preserveEditor = false } = {}) {
 		updateTaskEmployees();
 		$('#adminTaskList').replaceChildren();
 	}
+}
+// One snapshot for concurrent reads of the cards on the home screen.
+function dailyScheduleReader() {
+	const reads = new Map();
+	const once = (key, request) => {
+		if (!reads.has(key)) reads.set(key, Promise.resolve(request()).then(check));
+		return reads.get(key);
+	};
+	return {
+		version: (id) => once('version:' + id, () =>
+			db.from('schedule_versions').select('id').eq('period_id', id).order('id', { ascending: false }).limit(1)),
+		roster: (id, day) => once('roster:' + id + ':' + day, () =>
+			db.from('assignments').select('user_id,shift').eq('version_id', id).eq('day', day)),
+	};
+}
+async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader() } = {}) {
+	const token = ++tasksRequest;
+	const card = $('#tasksCard'),
+		list = $('#taskList');
+	rememberDisclosures(list);
+	if (!me) {
+		card.hidden = true;
+		list.replaceChildren();
+		return;
+	}
+	if (!preserveEditor) syncTaskEditorDate();
 	const today = bishkekToday();
 	const p = periods.find((p) => p.start_date <= today && p.end_date >= today);
 	card.hidden = false;
@@ -1414,29 +1587,17 @@ async function loadTasks({ preserveEditor = false } = {}) {
 		list.textContent = 'На сегодня период не создан.';
 		return;
 	}
-	const latest = check(
-		await db
-			.from('schedule_versions')
-			.select('id')
-			.eq('period_id', p.id)
-			.order('id', { ascending: false })
-			.limit(1),
-	);
-	if (token !== tasksRequest) return;
+	const latest = await daily.version(p.id);
+	if (token !== tasksRequest || !me) return;
 	if (!latest[0]) {
 		list.textContent = 'График на сегодня ещё не опубликован.';
 		return;
 	}
 	const [tasks, roster] = await Promise.all([
 		db.from('task_items').select('*').eq('version_id', latest[0].id).eq('day', today),
-		db
-			.from('assignments')
-			.select('user_id,shift')
-			.eq('version_id', latest[0].id)
-			.eq('day', today),
+		daily.roster(latest[0].id, today),
 	]);
-	const rows = check(tasks),
-		crew = check(roster);
+	const rows = check(tasks), crew = roster;
 	if (token !== tasksRequest) return;
 	// Запоминаем раскрытие непосредственно перед обновлением DOM, включая действия во время запроса.
 	rememberDisclosures(list);
@@ -1577,524 +1738,6 @@ if (taskForm) {
 	});
 }
 // Справочник v2: одна запись, независимые дни утра и вечера.
-(() => {
-	const section = $('#admin');
-	if (!section) return;
-	const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-	const card = document.querySelector('#taskCatalog');
-	let templates = [],
-		editing = null,
-		busy = false;
-	const selected = (key) =>
-		[...card.querySelectorAll(`input[name="${key}"]:checked`)].map((x) => Number(x.value));
-	const setDays = (key, days) =>
-		card
-			.querySelectorAll(`input[name="${key}"]`)
-			.forEach((x) => (x.checked = days.includes(Number(x.value))));
-	const reset = () => {
-		editing = null;
-		$('#templateForm').reset();
-		$('#saveTemplate').textContent = 'Добавить задачу';
-		$('#cancelTemplate').hidden = false;
-		$('#templateDialog').close();
-		$('#templateError').hidden = true;
-	};
-	const describe = (days) =>
-		days.length === 7
-			? 'каждый день'
-			: days.length
-				? days.map((d) => names[d - 1]).join(', ')
-				: 'нет';
-	const render = () => {
-		const term = $('#catalogSearch').value.trim().toLocaleLowerCase('ru');
-		const rows = templates.filter((t) => t.title.toLocaleLowerCase('ru').includes(term));
-		$('#catalogList').innerHTML = rows.length
-			? rows
-					.map((t) =>
-						renderTemplate('tpl-render-div', {
-							title: esc(t.title),
-							morningDays: describe(t.morning_days),
-							eveningDays: describe(t.evening_days),
-							status: t.active ? 'Активна' : 'Отключена',
-							editId: t.id,
-							toggleId: t.id,
-							toggleLabel: t.active ? 'Отключить' : 'Включить',
-							archiveId: t.id,
-						}),
-					)
-					.join('')
-			: renderTemplate('tpl-render-p');
-	};
-	async function loadCatalog() {
-		if (me?.role !== 'admin') return;
-		const rows = [];
-		for (let offset = 0; ; offset += 500) {
-			const page = check(
-				await db
-					.from('task_templates')
-					.select('id,title,morning_days,evening_days,active')
-					.eq('archived', false)
-					.order('title')
-					.order('id')
-					.range(offset, offset + 499),
-			);
-			rows.push(...page);
-			if (page.length < 500) break;
-		}
-		templates = rows;
-		render();
-	}
-	async function mutate(fn) {
-		if (busy) return;
-		busy = true;
-		card.querySelectorAll('button').forEach((b) => (b.disabled = true));
-		try {
-			await fn();
-			await loadCatalog();
-			await loadTasks();
-			document.dispatchEvent(new Event('portal:tasks-changed'));
-		} catch (e) {
-			if (e.code === '23505')
-				throw Error('Задача с таким названием уже есть. Измените существующую.');
-			throw e;
-		} finally {
-			busy = false;
-			card.querySelectorAll('button').forEach((b) => (b.disabled = false));
-		}
-	}
-	card.querySelectorAll('[data-all]').forEach(
-		(b) => (b.onclick = () => setDays(b.dataset.all, [1, 2, 3, 4, 5, 6, 7])),
-	);
-	card.querySelectorAll('[data-none]').forEach(
-		(b) => (b.onclick = () => setDays(b.dataset.none, [])),
-	);
-	$('#cancelTemplate').onclick = reset;
-	$('#closeTemplateDialog').onclick = () => {
-		if (!busy) reset();
-	};
-	$('#templateDialog').addEventListener('cancel', (e) => {
-		e.preventDefault();
-		if (!busy) reset();
-	});
-	$('#newTemplate').onclick = () => {
-		reset();
-		$('#templateDialogTitle').textContent = 'Новая задача';
-		$('#templateDialog').showModal();
-		$('#templateTitle').focus();
-	};
-	$('#catalogSearch').oninput = render;
-	$('#refreshCatalog').onclick = run(loadCatalog);
-	$('#adminTab').addEventListener('click', run(loadCatalog));
-	$('#templateForm').onsubmit = async (event) => {
-		try {
-			event.preventDefault();
-			const title = $('#templateTitle').value.trim(),
-				morning_days = selected('morning_days'),
-				evening_days = selected('evening_days');
-			if (!title) throw Error('Введите название задачи.');
-			if (!morning_days.length && !evening_days.length)
-				throw Error('Выберите хотя бы один день утром или вечером.');
-			const payload = {
-				title,
-				morning_days,
-				evening_days,
-			};
-			await mutate(async () => {
-				if (editing !== null)
-					check(
-						await db
-							.from('task_templates')
-							.update(payload)
-							.eq('id', editing)
-							.eq('archived', false)
-							.select('id')
-							.single(),
-					);
-				else
-					check(
-						await db
-							.from('task_templates')
-							.insert({
-								...payload,
-								active: true,
-							})
-							.select('id')
-							.single(),
-					);
-				reset();
-				notice('Задача сохранена. Для новых назначений нажмите «Распределить задачи».');
-			});
-		} catch (error) {
-			$('#templateError').hidden = false;
-			$('#templateError').textContent = error.message;
-		}
-	};
-	$('#catalogList').onclick = run(async (event) => {
-		const button = event.target.closest('button[data-action]');
-		if (!button || busy) return;
-		const task = templates.find((t) => String(t.id) === button.dataset.id);
-		if (!task) return;
-		if (button.dataset.action === 'edit') {
-			editing = task.id;
-			$('#templateTitle').value = task.title;
-			setDays('morning_days', task.morning_days);
-			setDays('evening_days', task.evening_days);
-			$('#saveTemplate').textContent = 'Сохранить изменения';
-			$('#cancelTemplate').hidden = false;
-			$('#templateDialogTitle').textContent = 'Изменить задачу';
-			$('#templateError').hidden = true;
-			$('#templateDialog').showModal();
-			$('#templateTitle').focus();
-			return;
-		}
-		if (
-			button.dataset.action === 'archive' &&
-			!confirm(
-				'Удалить задачу из справочника? Выполненные и прошедшие назначения сохранятся.',
-			)
-		)
-			return;
-		await mutate(async () => {
-			if (button.dataset.action === 'archive')
-				check(
-					await db.rpc('archive_task_template', {
-						p_id: task.id,
-					}),
-				);
-			else
-				check(
-					await db
-						.from('task_templates')
-						.update({
-							active: !task.active,
-						})
-						.eq('id', task.id)
-						.eq('archived', false)
-						.select('id')
-						.single(),
-				);
-			if (editing === task.id) reset();
-			notice(
-				button.dataset.action === 'archive'
-					? 'Задача удалена'
-					: task.active
-						? 'Задача отключена'
-						: 'Задача включена. Нажмите «Распределить задачи».',
-			);
-		});
-	});
-})();
-// История задач для администратора
-(() => {
-	const host = document.querySelector('#admin');
-	const tab = document.querySelector('#adminTab');
-	if (!host || !tab) return;
-	const card = document.querySelector('#taskHistory');
-	const el = (key) => card.querySelector(`[data-h="${key}"]`);
-	const escape = (value) =>
-		String(value ?? '').replace(
-			/[&<>"']/g,
-			(char) =>
-				({
-					'&': '&amp;',
-					'<': '&lt;',
-					'>': '&gt;',
-					'"': '&quot;',
-					"'": '&#39;',
-				})[char],
-		);
-	let rows = [];
-	let request = 0;
-	let version = null;
-	el('date').value = bishkekToday();
-	const name = (id) => profiles.find((person) => person.id === id)?.name || `Сотрудник ${id}`;
-	function render() {
-		if (me?.role !== 'admin') {
-			rows = [];
-			el('list').innerHTML = '';
-			el('message').textContent = '';
-			return;
-		}
-		const visible = rows.filter(
-			(task) =>
-				(!el('person').value || String(task.user_id) === el('person').value) &&
-				(!el('shift').value || task.shift === el('shift').value) &&
-				(!el('status').value || (el('status').value === 'done' ? task.done : !task.done)),
-		);
-		const completed = visible.filter((task) => task.done).length;
-		const shownDate = el('date').value;
-		const shownVersion = version;
-		el('message').textContent =
-			`По выбранным фильтрам выполнено ${completed} из ${visible.length}. ` +
-			`Всего за дату: ${rows.length}. Версия №${version}.`;
-		el('list').innerHTML = visible.length
-			? visible
-					.map((task) =>
-						renderTemplate('tpl-render-div-2', {
-							title: escape(task.title),
-							name: escape(name(task.user_id)),
-							shift: task.shift === 'morning' ? 'Утро' : 'Вечер',
-							status: task.done ? '✅ Выполнено' : '⏳ Не выполнено',
-							editor:
-								!task.done && shownDate >= bishkekToday()
-									? renderTemplate('tpl-render-button', {
-											taskId: escape(task.id),
-										})
-									: '',
-						}),
-					)
-					.join('')
-			: renderTemplate('tpl-render-p-2');
-		el('list')
-			.querySelectorAll('[data-history-reassign]')
-			.forEach((button) => {
-				button.onclick = async () => {
-					const task = visible.find(
-						(item) => String(item.id) === button.dataset.historyReassign,
-					);
-					if (!task) return;
-					const editor = button.nextElementSibling;
-					button.disabled = true;
-					editor.hidden = false;
-					editor.textContent = 'Загружаем сотрудников…';
-					try {
-						const roster = check(
-							await db
-								.from('assignments')
-								.select('user_id,shift')
-								.eq('version_id', shownVersion)
-								.eq('day', shownDate),
-						);
-						if (!button.isConnected || me?.role !== 'admin') return;
-						const shifts =
-							task.shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д'];
-						const candidates = [
-							...new Set(
-								roster
-									.filter(
-										(item) =>
-											shifts.includes(item.shift) &&
-											item.user_id !== task.user_id,
-									)
-									.map((item) => item.user_id),
-							),
-						].sort((a, b) => name(a).localeCompare(name(b), 'ru'));
-						if (!candidates.length) {
-							editor.textContent = 'В этой смене нет другого сотрудника.';
-							return;
-						}
-						editor.innerHTML = renderTemplate('tpl-render-label', {
-							candidates: candidates
-								.map((id) =>
-									renderTemplate('tpl-render-option', {
-										userId: escape(id),
-										name: escape(name(id)),
-									}),
-								)
-								.join(''),
-						});
-						const select = editor.querySelector('[data-new-assignee]');
-						const save = editor.querySelector('[data-save-assignee]');
-						const cancel = editor.querySelector('[data-cancel-assignee]');
-						const message = editor.querySelector('[data-assignee-message]');
-						cancel.onclick = () => {
-							editor.hidden = true;
-							editor.innerHTML = '';
-						};
-						save.onclick = async () => {
-							const newUser = select.value;
-							if (!newUser) {
-								message.textContent = 'Выберите сотрудника.';
-								return;
-							}
-							if (
-								!confirm(
-									`Передать задачу «${task.title}»?\n` +
-										`${name(task.user_id)} → ${name(newUser)}`,
-								)
-							)
-								return;
-							save.disabled = true;
-							cancel.disabled = true;
-							select.disabled = true;
-							message.textContent = 'Сохраняем…';
-							try {
-								check(
-									await db.rpc('reassign_task', {
-										p_task_id: task.id,
-										p_version_id: shownVersion,
-										p_expected_user: task.user_id,
-										p_new_user: newUser,
-									}),
-								);
-								notice('Задача переназначена');
-
-								// Обновляем историю и главную с текущими фильтрами.
-								await load();
-								await loadTasks();
-							} catch (error) {
-								message.textContent =
-									error.message || 'Не удалось переназначить задачу.';
-							} finally {
-								save.disabled = false;
-								cancel.disabled = false;
-								select.disabled = false;
-							}
-						};
-					} catch (error) {
-						editor.textContent = error.message || 'Не удалось загрузить сотрудников.';
-					} finally {
-						button.disabled = false;
-					}
-				};
-			});
-	}
-	function populatePeriods() {
-		const old = el('period').value;
-		const date = el('date').value;
-		const matching = periods.filter(
-			(period) => period.start_date <= date && period.end_date >= date,
-		);
-		el('period').innerHTML = matching.length
-			? matching
-					.map((period) =>
-						renderTemplate('tpl-populate-periods-option', {
-							periodId: escape(period.id),
-							name: escape(period.name),
-						}),
-					)
-					.join('')
-			: renderTemplate('tpl-populate-periods-option-2');
-		if (matching.some((period) => String(period.id) === old)) {
-			el('period').value = old;
-		}
-	}
-	async function latest(periodId) {
-		const data = check(
-			await db
-				.from('schedule_versions')
-				.select('id')
-				.eq('period_id', periodId)
-				.order('id', {
-					ascending: false,
-				})
-				.limit(1),
-		);
-		return data[0]?.id ?? null;
-	}
-	async function load() {
-		const token = ++request;
-		rows = [];
-		version = null;
-		el('list').innerHTML = '';
-		if (me?.role !== 'admin') {
-			el('message').textContent = '';
-			return;
-		}
-		const date = el('date').value;
-		const periodId = el('period').value;
-		if (!date || !periodId) {
-			el('message').textContent = 'Для этой даты период не создан.';
-			return;
-		}
-		el('message').textContent = 'Загружаем задачи…';
-		try {
-			const selectedVersion = await latest(periodId);
-			if (token !== request || me?.role !== 'admin') return;
-			if (!selectedVersion) {
-				el('message').textContent = 'В этом периоде ещё нет опубликованного графика.';
-				return;
-			}
-			const fetched = [];
-			for (let offset = 0; ; offset += 500) {
-				const page = check(
-					await db
-						.from('task_items')
-						.select('id,title,user_id,shift,done')
-						.eq('version_id', selectedVersion)
-						.eq('day', date)
-						.order('id')
-						.range(offset, offset + 499),
-				);
-				if (token !== request || me?.role !== 'admin') return;
-				fetched.push(...page);
-				if (page.length < 500) break;
-			}
-
-			// Проверяем, что график не перепубликовали во время загрузки.
-			const current = await latest(periodId);
-			if (token !== request || me?.role !== 'admin') return;
-			if (current !== selectedVersion) {
-				el('message').textContent =
-					'График изменился во время загрузки. Нажмите «Обновить».';
-				return;
-			}
-			rows = fetched.sort(
-				(a, b) =>
-					a.shift.localeCompare(b.shift) ||
-					Number(a.done) - Number(b.done) ||
-					a.title.localeCompare(b.title, 'ru'),
-			);
-			version = selectedVersion;
-			const previous = el('person').value;
-			const ids = [...new Set(rows.map((task) => task.user_id))].sort((a, b) =>
-				name(a).localeCompare(name(b), 'ru'),
-			);
-			el('person').innerHTML = renderTemplate('tpl-load-option-2', {
-				options: ids
-					.map((id) =>
-						renderTemplate('tpl-load-option', {
-							userId: escape(id),
-							name: escape(name(id)),
-						}),
-					)
-					.join(''),
-			});
-			if (ids.some((id) => String(id) === previous)) {
-				el('person').value = previous;
-			}
-			render();
-		} catch (error) {
-			if (token !== request) return;
-			rows = [];
-			el('list').innerHTML = '';
-			el('message').textContent =
-				`Не удалось загрузить историю: ${error.message || 'ошибка запроса'}`;
-		}
-	}
-	for (const key of ['person', 'shift', 'status']) {
-		el(key).addEventListener('change', () => {
-			if (version !== null) render();
-		});
-	}
-	el('date').addEventListener('change', () => {
-		populatePeriods();
-		void load();
-	});
-	el('period').addEventListener('change', () => {
-		void load();
-	});
-	el('refresh').addEventListener('click', () => {
-		populatePeriods();
-		void load();
-	});
-	for (const event of ['portal:tasks-changed', 'portal:data-changed', 'portal:remote-tasks'])
-		document.addEventListener(event, () => {
-			if (event === 'portal:remote-tasks' && (!$('#historyAccordion').open || $('#panel-tasks').hidden || $('#admin').hidden || $('[data-history-editor]:not([hidden])'))) return;
-			populatePeriods();
-			void load();
-		});
-	$('#historyAccordion').addEventListener('toggle', () => {
-		if ($('#historyAccordion').open) {
-			populatePeriods();
-			void load();
-		}
-	});
-	tab.addEventListener('click', () => {
-		populatePeriods();
-		void load();
-	});
-})();
 // Бублик: настройки и отображение зон.
 (() => {
 	const admin = document.querySelector('#admin');
@@ -2120,12 +1763,10 @@ if (taskForm) {
 		switchText.textContent = terrace.checked ? 'Летник включён' : 'Летник выключен';
 	};
 	const status = card.querySelector('[data-z-status]');
-	let settingsRequest = 0;
 	let loadedPeriod = null;
 	let saving = false;
 	let todayRequest = 0;
-	async function loadZoneSettings() {
-		const token = ++settingsRequest;
+	function loadZoneSettings() {
 		loadedPeriod = null;
 		terrace.disabled = true;
 		const selected = period();
@@ -2137,30 +1778,11 @@ if (taskForm) {
 			return;
 		}
 		label.textContent = `Период: ${selected.name}`;
-		status.textContent = 'Загружаем настройку…';
-		try {
-			const data = check(
-				await db
-					.from('periods')
-					.select('id,terrace_enabled')
-					.eq('id', selected.id)
-					.single(),
-			);
-			if (
-				token !== settingsRequest ||
-				me?.role !== 'admin' ||
-				String(period()?.id) !== String(selected.id)
-			)
-				return;
-			terrace.checked = data.terrace_enabled;
-			updateSwitch();
-			loadedPeriod = String(data.id);
-			status.textContent = '';
-			terrace.disabled = saving;
-		} catch (error) {
-			if (token !== settingsRequest) return;
-			status.textContent = error.message || 'Не удалось загрузить настройку.';
-		}
+		terrace.checked = selected.terrace_enabled;
+		updateSwitch();
+		loadedPeriod = String(selected.id);
+		status.textContent = '';
+		terrace.disabled = saving;
 	}
 	terrace.onchange = async () => {
 		const selected = period();
@@ -2202,13 +1824,12 @@ if (taskForm) {
 	};
 
 	// Заменяем вывод блока «Сегодня на смене».
-	renderToday = async function ({ propagate = false } = {}) {
+	renderToday = async function ({ propagate = false, daily = dailyScheduleReader() } = {}) {
 		const token = ++todayRequest;
 		const today = bishkekToday();
 		const content = document.querySelector('#todayContent');
 		const dateLabel = document.querySelector('#todayDate');
 		if (!content || !dateLabel) return;
-		void loadZoneSettings();
 		dateLabel.textContent = new Intl.DateTimeFormat('ru-RU', {
 			timeZone: 'Asia/Bishkek',
 			weekday: 'long',
@@ -2222,37 +1843,24 @@ if (taskForm) {
 			return;
 		}
 		try {
-			const versions = check(
-				await db
-					.from('schedule_versions')
-					.select('id')
-					.eq('period_id', selected.id)
-					.order('id', {
-						ascending: false,
-					})
-					.limit(1),
-			);
-			if (token !== todayRequest) return;
+			const versions = await daily.version(selected.id);
+			if (token !== todayRequest || !me) return;
 			const version = versions[0]?.id;
 			if (!version) {
 				content.textContent = 'График на сегодня ещё не опубликован.';
 				return;
 			}
 			const results = await Promise.all([
-				db
-					.from('assignments')
-					.select('user_id,shift')
-					.eq('version_id', version)
-					.eq('day', today),
-				db
+				daily.roster(version, today),
+				portalModule('zones') ? db
 					.from('zone_assignments')
 					.select('user_id,shift,zone_code,' + 'zone_definitions(title,tables_label)')
 					.eq('version_id', version)
-					.eq('day', today),
+					.eq('day', today) : { data: [], error: null },
 			]);
-			const roster = check(results[0]);
+			const roster = results[0];
 			const zones = propagate ? check(results[1]) : results[1].data || [];
-			if (token !== todayRequest) return;
+			if (token !== todayRequest || !me) return;
 
 			// Не показываем смесь данных разных публикаций.
 			const latest = check(
@@ -2265,7 +1873,7 @@ if (taskForm) {
 					})
 					.limit(1),
 			);
-			if (token !== todayRequest) return;
+			if (token !== todayRequest || !me) return;
 			if (latest[0]?.id !== version) {
 				if (propagate) throw Error('График изменился во время загрузки');
 				content.textContent = 'График изменился. Обновите страницу.';
@@ -2371,234 +1979,19 @@ if (taskForm) {
 				dayShift: fullShiftBlock('д', 'День · 11:00–21:00'),
 			});
 		} catch (error) {
-			if (token !== todayRequest) return;
+			if (token !== todayRequest || !me) return;
 			if (propagate) throw error;
 			content.textContent = `Не удалось загрузить смену: ${error.message || 'ошибка'}`;
 		}
 	};
-	document.querySelector('#adminTab')?.addEventListener('click', () => void loadZoneSettings());
-	periodSelect.addEventListener('change', () => void loadZoneSettings());
+	document.addEventListener('portal:view-settings', () => void loadZoneSettings());
+	periodSelect.addEventListener('change', () => {
+		if (visibleAdminView('settings')) void loadZoneSettings();
+	});
 	card.hidden = me?.role !== 'admin';
 
 	// Если вход уже выполнен, обновляем блок сразу.
 	if (me) void renderToday();
-})();
-// Бублик: ручное назначение зоны с автоматическим обменом.
-(() => {
-	const host = document.querySelector('#zoneSettings');
-	if (!host) return;
-	const box = document.querySelector('#manualZoneSwap');
-	const get = (key) => box.querySelector(`[data-zone-${key}]`);
-	const date = get('date');
-	const shift = get('shift');
-	const person = get('person');
-	const target = get('target');
-	const save = get('save');
-	const refresh = get('refresh');
-	const preview = get('preview');
-	const message = get('message');
-	let request = 0;
-	let snapshot = null;
-	let busy = false;
-	date.value = bishkekToday();
-	date.min = bishkekToday();
-	const personName = (id) => profiles.find((item) => item.id === id)?.name || 'Сотрудник';
-	function zoneName(row) {
-		const definition = Array.isArray(row.zone_definitions)
-			? row.zone_definitions[0]
-			: row.zone_definitions;
-		return definition
-			? `${definition.title} · столы ${definition.tables_label}`
-			: row.zone_code;
-	}
-	function selectedPair() {
-		if (!snapshot) return null;
-		const from = snapshot.rows.find((row) => row.user_id === person.value);
-		const to = snapshot.rows.find((row) => row.zone_code === target.value);
-		if (!from || !to || from.user_id === to.user_id) return null;
-		return {
-			from,
-			to,
-		};
-	}
-	function updatePreview() {
-		const pair = selectedPair();
-		save.disabled = busy || !pair;
-		preview.textContent = pair
-			? `${personName(pair.from.user_id)} получит: ` +
-				`${zoneName(pair.to)}. ` +
-				`${personName(pair.to.user_id)} получит: ` +
-				`${zoneName(pair.from)}.`
-			: '';
-	}
-	function populateTargets() {
-		target.replaceChildren(new Option('Выберите новую зону', ''));
-		const current = snapshot?.rows.find((row) => row.user_id === person.value);
-		target.disabled = busy || !current;
-		if (current) {
-			for (const row of snapshot.rows) {
-				if (row.user_id === current.user_id) continue;
-				target.add(
-					new Option(
-						`${zoneName(row)} — сейчас ${personName(row.user_id)}`,
-						row.zone_code,
-					),
-				);
-			}
-		}
-		updatePreview();
-	}
-	async function loadZones() {
-		if (busy) return;
-		const token = ++request;
-		snapshot = null;
-		person.replaceChildren(new Option('Выберите сотрудника', ''));
-		person.disabled = true;
-		populateTargets();
-		get('period').textContent = '';
-		if (me?.role !== 'admin') {
-			message.textContent = '';
-			return;
-		}
-		date.min = bishkekToday();
-		const selectedDate = date.value;
-		const selectedShift = shift.value;
-		if (!selectedDate || selectedDate < bishkekToday()) {
-			message.textContent = 'Выберите сегодня или будущую дату.';
-			return;
-		}
-		const selectedPeriod = periods
-			.filter((p) => p.start_date <= selectedDate && p.end_date >= selectedDate)
-			.sort(
-				(a, b) => b.start_date.localeCompare(a.start_date) || Number(b.id) - Number(a.id),
-			)[0];
-		if (!selectedPeriod) {
-			message.textContent = 'Для этой даты период не создан.';
-			return;
-		}
-		get('period').textContent = `Период: ${selectedPeriod.name}`;
-		message.textContent = 'Загружаем зоны…';
-		try {
-			const versions = check(
-				await db
-					.from('schedule_versions')
-					.select('id')
-					.eq('period_id', selectedPeriod.id)
-					.order('id', {
-						ascending: false,
-					})
-					.limit(1),
-			);
-			if (token !== request || me?.role !== 'admin') return;
-			const version = versions[0]?.id;
-			if (!version) {
-				message.textContent = 'График ещё не опубликован.';
-				return;
-			}
-			const rows = check(
-				await db
-					.from('zone_assignments')
-					.select('user_id,zone_code,' + 'zone_definitions(title,tables_label)')
-					.eq('version_id', version)
-					.eq('day', selectedDate)
-					.eq('shift', selectedShift),
-			);
-			if (token !== request || me?.role !== 'admin') return;
-			rows.sort((a, b) => personName(a.user_id).localeCompare(personName(b.user_id), 'ru'));
-			snapshot = {
-				version,
-				date: selectedDate,
-				shift: selectedShift,
-				rows,
-			};
-			for (const row of rows) {
-				person.add(
-					new Option(`${personName(row.user_id)} — ${zoneName(row)}`, row.user_id),
-				);
-			}
-			person.disabled = !rows.length;
-			message.textContent = rows.length
-				? 'Выберите сотрудника и новую зону. ' +
-					'Зона летника дневного официанта закреплена за ним.'
-				: 'Зоны не назначены. Проверьте состав смены ' + 'и выполните распределение.';
-			populateTargets();
-		} catch (error) {
-			if (token !== request) return;
-			snapshot = null;
-			message.textContent = error.message || 'Не удалось загрузить зоны.';
-			updatePreview();
-		}
-	}
-	save.onclick = async () => {
-		if (busy || me?.role !== 'admin') return;
-		const pair = selectedPair();
-		if (!pair) return;
-		const current = snapshot;
-		const { from, to } = pair;
-		if (
-			!confirm(
-				`Изменить зоны на ${current.date} ` +
-					`(${current.shift === 'morning' ? 'утро' : 'вечер'})?\n\n` +
-					`${personName(from.user_id)} → ${zoneName(to)}\n` +
-					`${personName(to.user_id)} → ${zoneName(from)}`,
-			)
-		)
-			return;
-		busy = true;
-		for (const control of [date, shift, person, target, refresh, save]) {
-			control.disabled = true;
-		}
-		message.textContent = 'Сохраняем…';
-		let resultMessage;
-		try {
-			check(
-				await db.rpc('swap_employee_zones', {
-					p_version: current.version,
-					p_day: current.date,
-					p_shift: current.shift,
-					p_user_a: from.user_id,
-					p_user_b: to.user_id,
-					p_zone_a: from.zone_code,
-					p_zone_b: to.zone_code,
-				}),
-			);
-			resultMessage = 'Зоны изменены.';
-			notice(resultMessage);
-			document.dispatchEvent(new Event('portal:zones-changed'));
-
-			// Сохранение уже завершено; обновляем главную отдельно.
-			try {
-				await renderToday();
-			} catch {
-				resultMessage += ' Обновите главную страницу.';
-			}
-		} catch (error) {
-			resultMessage = error.message || 'Не удалось изменить зоны.';
-		} finally {
-			busy = false;
-			date.disabled = false;
-			shift.disabled = false;
-			refresh.disabled = false;
-			await loadZones();
-			message.textContent = `${resultMessage} ${message.textContent}`;
-			updatePreview();
-		}
-	};
-	for (const event of ['portal:zones-changed', 'portal:data-changed', 'portal:remote-zones'])
-		document.addEventListener(event, () => { if (event !== 'portal:remote-zones' || (!$( '#admin').hidden && !$( '#panel-zones').hidden)) void loadZones(); });
-	document.addEventListener('portal:zone-date', (event) => {
-		if (event.detail >= bishkekToday()) {
-			date.value = event.detail;
-			void loadZones();
-		}
-	});
-	person.addEventListener('change', populateTargets);
-	target.addEventListener('change', updatePreview);
-	date.addEventListener('change', () => void loadZones());
-	shift.addEventListener('change', () => void loadZones());
-	refresh.addEventListener('click', () => void loadZones());
-	document.querySelector('#adminTab')?.addEventListener('click', () => void loadZones());
-	if (me?.role === 'admin') void loadZones();
 })();
 /* Навигация: один выбранный период для главной и админки.
  * Карточка сегодняшней смены и задач всегда относится к сегодняшней дате. */
@@ -2640,206 +2033,22 @@ function openAdminTab(name) {
 	});
 }
 const adminTabs = [...document.querySelectorAll('[data-admin-tab]')];
-adminTabs.forEach((button, index) => {
-	button.onclick = () => openAdminTab(button.dataset.adminTab);
+adminTabs.forEach((button) => {
+	button.onclick = () => navigatePortal('admin/' + button.dataset.adminTab);
 	button.onkeydown = (event) => {
+		const visible = adminTabs.filter(tab => !tab.hidden);
+		const index = visible.indexOf(button);
 		let next;
-		if (event.key === 'ArrowRight') next = (index + 1) % adminTabs.length;
-		if (event.key === 'ArrowLeft') next = (index + adminTabs.length - 1) % adminTabs.length;
+		if (event.key === 'ArrowRight') next = (index + 1) % visible.length;
+		if (event.key === 'ArrowLeft') next = (index + visible.length - 1) % visible.length;
 		if (event.key === 'Home') next = 0;
-		if (event.key === 'End') next = adminTabs.length - 1;
+		if (event.key === 'End') next = visible.length - 1;
 		if (next === undefined) return;
 		event.preventDefault();
-		adminTabs[next].click();
-		adminTabs[next].focus();
+		visible[next].click();
+		visible[next].focus();
 	};
 });
-
-/* Календарь зон. Чтение прошлых дат не запускает перерасчёт.
- * Каждый запрос привязан к дате и последней версии; устаревшие ответы игнорируем. */
-(() => {
-	const input = $('#zoneViewDate'),
-		calendar = $('#zoneCalendar');
-	const message = $('#zoneViewStatus'),
-		content = $('#zoneDayRoster');
-	let month = bishkekToday().slice(0, 7),
-		request = 0;
-	input.value = bishkekToday();
-	function renderCalendar() {
-		const first = month + '-01',
-			start = new Date(first + 'T12:00:00Z');
-		$('#zoneMonthTitle').textContent = start.toLocaleDateString('ru-RU', {
-			month: 'long',
-			year: 'numeric',
-			timeZone: 'UTC',
-		});
-		const offset = (start.getUTCDay() + 6) % 7;
-		const count = new Date(
-			Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0),
-		).getUTCDate();
-		calendar.innerHTML =
-			renderTemplate('tpl-zone-calendar-gap').repeat(offset) +
-			Array.from({ length: count }, (_, i) => {
-				const day = month + '-' + String(i + 1).padStart(2, '0');
-				return renderTemplate('tpl-zone-calendar-day', {
-					date: day,
-					number: i + 1,
-					classes: day === bishkekToday() ? 'is-today' : '',
-					selected: String(day === input.value),
-					label: esc(
-						new Date(day + 'T12:00:00Z').toLocaleDateString('ru-RU', {
-							day: 'numeric',
-							month: 'long',
-							year: 'numeric',
-							timeZone: 'UTC',
-						}),
-					),
-					marker: day === bishkekToday() ? 'Сегодня' : '',
-				});
-			}).join('');
-	}
-	const name = (id) => profiles.find((p) => p.id === id)?.name || 'Сотрудник';
-	function zoneText(zones, id, shift) {
-		const row = zones.find((z) => z.user_id === id && z.shift === shift);
-		const def = Array.isArray(row?.zone_definitions)
-			? row.zone_definitions[0]
-			: row?.zone_definitions;
-		return def ? `${def.title} · столы ${def.tables_label}` : 'Зона не назначена';
-	}
-	async function load() {
-		const token = ++request,
-			date = input.value;
-		content.replaceChildren();
-		if (me?.role !== 'admin' || !date) {
-			message.textContent = 'Выберите дату.';
-			return;
-		}
-		$('#zoneDateTitle').textContent = new Date(date + 'T12:00:00Z').toLocaleDateString(
-			'ru-RU',
-			{ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' },
-		);
-		const p = periods.find((p) => p.start_date <= date && p.end_date >= date);
-		if (!p) {
-			message.textContent = 'Для этой даты период не создан.';
-			return;
-		}
-		message.textContent = 'Загружаем зоны…';
-		try {
-			const latest = check(
-				await db
-					.from('schedule_versions')
-					.select('id')
-					.eq('period_id', p.id)
-					.order('id', { ascending: false })
-					.limit(1),
-			);
-			if (token !== request) return;
-			const version = latest[0]?.id;
-			if (!version) {
-				message.textContent = 'График на эту дату ещё не опубликован.';
-				return;
-			}
-			const responses = await Promise.all([
-				db
-					.from('assignments')
-					.select('user_id,shift')
-					.eq('version_id', version)
-					.eq('day', date),
-				db
-					.from('zone_assignments')
-					.select('user_id,shift,zone_code,zone_definitions(title,tables_label)')
-					.eq('version_id', version)
-					.eq('day', date),
-			]);
-			const roster = check(responses[0]),
-				zones = check(responses[1]);
-			const current = check(
-				await db
-					.from('schedule_versions')
-					.select('id')
-					.eq('period_id', p.id)
-					.order('id', { ascending: false })
-					.limit(1),
-			);
-			if (token !== request) return;
-			if (current[0]?.id !== version) {
-				message.textContent = 'График изменился. Нажмите «Обновить».';
-				return;
-			}
-			content.innerHTML = [
-				['у', 'Утро'],
-				['в', 'Вечер'],
-				['у/в', 'Весь день · открытие–закрытие'],
-				['д', 'День · 11:00–21:00'],
-			]
-				.map(([code, title]) => {
-					const people = roster
-						.filter((p) => p.shift === code)
-						.sort((a, b) => name(a.user_id).localeCompare(name(b.user_id), 'ru'));
-					if (!people.length) return '';
-					return renderTemplate('tpl-zone-roster-group', {
-						title,
-						people: people
-							.map((p) => {
-								const morning = zoneText(zones, p.user_id, 'morning'),
-									evening = zoneText(zones, p.user_id, 'evening');
-								const full = ['д', 'у/в'].includes(code);
-								const zone =
-									full && morning !== evening
-										? renderTemplate('tpl-zone-lines', {
-												morning: esc(morning),
-												evening: esc(evening),
-											})
-										: esc(code === 'в' ? evening : morning);
-								return renderTemplate('tpl-crew-card', {
-									name: esc(name(p.user_id)),
-									shift: code.toUpperCase(),
-									zone,
-								});
-							})
-							.join(''),
-					});
-				})
-				.join('');
-			message.textContent = roster.length
-				? `${p.name} · ${roster.length} сотрудников${!zones.length ? ' · Сохранённых назначений зон нет.' : ''}`
-				: 'На эту дату смен нет.';
-		} catch (error) {
-			if (token === request)
-				message.textContent = 'Не удалось загрузить зоны: ' + error.message;
-		}
-	}
-	function selectDate(date) {
-		if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
-		input.value = date;
-		month = date.slice(0, 7);
-		renderCalendar();
-		void load();
-		document.dispatchEvent(new CustomEvent('portal:zone-date', { detail: date }));
-	}
-	calendar.onclick = (event) => {
-		const button = event.target.closest('[data-zone-view-day]');
-		if (button) selectDate(button.dataset.zoneViewDay);
-	};
-	input.onchange = () => selectDate(input.value);
-	$('#zoneCalendarToday').onclick = () => selectDate(bishkekToday());
-	$('#refreshZoneCalendar').onclick = () => void load();
-	document.querySelectorAll('[data-zone-month]').forEach(
-		(button) =>
-			(button.onclick = () => {
-				const first = new Date(month + '-01T12:00:00Z');
-				first.setUTCMonth(first.getUTCMonth() + Number(button.dataset.zoneMonth));
-				selectDate(first.toISOString().slice(0, 10));
-			}),
-	);
-	$('#tab-zones').addEventListener('click', () => {
-		renderCalendar();
-		void load();
-	});
-	for (const event of ['portal:zones-changed', 'portal:data-changed', 'portal:remote-zones'])
-		document.addEventListener(event, () => { if (event !== 'portal:remote-zones' || (!$( '#admin').hidden && !$( '#panel-zones').hidden)) void load(); });
-	renderCalendar();
-})();
 
 // Запуск приложения после настройки всех обработчиков.
 // Восстановление пароля: ссылка на экране входа, без изменения index.html.

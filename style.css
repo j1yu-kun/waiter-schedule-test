@@ -1181,5 +1181,39 @@ body:has(dialog[open]) {
 
 body[data-modules]:not([data-modules~="schedule"]) :is(#availability,#schedule,#panel-schedule,#tab-schedule,#myShiftsCard),
 body[data-modules]:not([data-modules~="tasks"]) :is(#tasksCard,#panel-tasks,#tab-tasks),
-body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#tab-zones,#todayContent){display:none!important}
+body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#tab-zones,#tab-settings){display:none!important}
 #issuedInvite { overflow-wrap:anywhere; }
+
+.support-banner {
+	border: 2px solid #a86e31;
+	background: #fff2dc;
+	color: #684521;
+	font-weight: 700;
+}
+#tenantControls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+#tenantControls label { max-width: 24rem; }
+#tenantControls [hidden], #tenantControls[hidden] { display: none; }
+.management-card, .management-detail {
+	border: 1px solid #cad8cd;
+	border-radius: 12px;
+	padding: 12px;
+	margin-block: 10px;
+	min-width: 0;
+}
+.management-card h2, .management-card h3 { margin-block: 4px 8px; }
+.management-detail summary { cursor: pointer; font-weight: 650; }
+.management-detail form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-block: 10px; }
+.management-list { padding-inline-start: 0; list-style: none; }
+.management-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-block: 8px; overflow-wrap: anywhere; }
+.branch-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 10px; }
+.admin-tabs { flex-wrap: wrap; }
+@media (min-width: 1000px) {
+	#app:not([hidden]) { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 14px; align-items: start; }
+	#app > .hero { grid-column: 1 / -1; }
+	#app > .main-tabs { display: grid; gap: 8px; position: sticky; top: 12px; }
+	#admin, #dashboard { min-width: 0; }
+}
+@media (max-width: 600px) {
+	#tenantControls label { max-width: 100%; }
+	.admin-tabs button { flex: 1 1 30%; }
+}

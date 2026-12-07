@@ -71,7 +71,7 @@
 						/>
 					</label>
 					<label>Приглашение филиала<input id="registerInvite" required autocomplete="off"></label>
-					<button>Отправить заявку</button>
+					<button id="registerSubmit">Отправить заявку</button>
 					<button type="button" id="showLogin" class="secondary">
 						Вернуться ко входу
 					</button>
@@ -82,18 +82,13 @@
 			<section id="tenantControls" class="card" hidden>
  <strong id="tenantMessage"></strong>
  <label id="branchPickerLabel">Рабочий филиал<select id="branchPicker"></select></label>
- <details id="manageTenants" hidden><summary>Управление организацией</summary>
- <form id="manageTenantsForm"><label>Действие<select id="manageAction"></select></label>
- <label id="manageOrgLabel">Организация<select id="manageOrg"></select></label>
- <label id="manageBranchLabel">Филиал<select id="manageBranch"></select></label>
- <label id="manageNameLabel">Название<input id="manageName" maxlength="120"></label>
- <label id="manageUserLabel">UUID аккаунта<input id="manageUser" autocomplete="off"></label>
- <label id="manageModuleLabel">Модуль<select id="manageModule"><option value="schedule">Графики</option><option value="tasks">Задачи</option><option value="zones">Зоны</option></select></label>
- <label id="manageFlagLabel"><input id="manageEnabled" type="checkbox"> Доступ включён</label>
- <button>Сохранить</button></form></details>
+ <button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
+ <button id="leaveSupport" class="secondary" type="button" hidden>Выйти из режима поддержки</button>
  <details><summary>Присоединиться к филиалу</summary><form id="tenantJoin"><label>Приглашение<input id="joinCode" required></label><button>Отправить заявку</button></form></details>
  <button id="tenantLogout" type="button" class="secondary">Выйти из аккаунта</button>
  </section>
+ <p id="supportBanner" class="card support-banner" role="status" hidden></p>
+ <section id="managementView" class="card" aria-labelledby="managementTitle" hidden></section>
  <div id="app" hidden="">
 				<div class="hero">
 					<div>
@@ -196,27 +191,6 @@
 				</div>
 				<!-- Администрирование. Видимость интерфейса не заменяет серверные права RLS. -->
 				<section id="admin" hidden="">
-					<details class="accordion card" id="registrationPanel">
-						<summary>
-							Заявки на регистрацию
-							<span class="count-badge" id="registrationCount">0</span>
-						</summary>
-						<div class="accordion-body">
-							<div class="row">
-								<div>
-									<p>Проверьте имя и почту перед предоставлением доступа сотруднику.</p>
-								</div>
-								<button id="refreshRequests" class="secondary">
-									Обновить заявки
-								</button>
-							</div>
-							<button type="button" id="issueInvite">Создать приглашение</button><output id="issuedInvite"></output>
-							<div id="registrationRequests"></div>
- <details><summary>Доступ сотрудников филиала</summary>
- <form id="revokeStaff"><label>Сотрудник<select id="staffMembership"></select></label><button type="submit" class="secondary">Отозвать доступ</button></form>
- </details>
-						</div>
-					</details>
 					<nav class="admin-tabs" role="tablist" aria-label="Разделы админки">
 						<button
 							type="button"
@@ -250,7 +224,60 @@
 						>
 							Распределение зон
 						</button>
-					</nav>
+                        <button id="tab-employees" type="button" role="tab" aria-selected="false" tabindex="-1"
+                            aria-controls="panel-employees" data-admin-tab="employees">Сотрудники</button>
+                        <button id="tab-settings" type="button" role="tab" aria-selected="false" tabindex="-1"
+                            aria-controls="panel-settings" data-admin-tab="settings">Настройки филиала</button>
+                    </nav>
+                    <div id="panel-employees" role="tabpanel" aria-labelledby="tab-employees" hidden>
+						<section class="card"><h2>Сотрудники филиала</h2><ul id="branchRoster"></ul></section>
+					<details class="accordion card" id="registrationPanel">
+						<summary>
+							Заявки на регистрацию
+							<span class="count-badge" id="registrationCount">0</span>
+						</summary>
+						<div class="accordion-body">
+							<div class="row">
+								<div>
+									<p>Проверьте имя и почту перед предоставлением доступа сотруднику.</p>
+								</div>
+								<button id="refreshRequests" class="secondary">
+									Обновить заявки
+								</button>
+							</div>
+							<button type="button" id="issueInvite">Создать ссылку-приглашение</button><output id="issuedInvite"></output>
+							<div id="registrationRequests"></div>
+ <details><summary>Доступ сотрудников филиала</summary>
+ <form id="revokeStaff"><label>Сотрудник<select id="staffMembership"></select></label><button type="submit" class="secondary">Отозвать доступ</button></form>
+ </details>
+						</div>
+					</details>
+                    </div>
+                    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+						<section id="zoneSettings" class="card">
+							<h2>Настройка летника</h2>
+							<p data-z-period=""></p>
+
+							<label class="switch-control">
+								<input
+									type="checkbox"
+									role="switch"
+									data-z-terrace=""
+									aria-labelledby="terraceLabel"
+								/>
+								<span class="switch-track" aria-hidden="true"></span>
+								<span id="terraceLabel">Летник выключен</span>
+							</label>
+
+							<p>
+								Зоны распределяются отдельно для утра и вечера. Дневной официант
+								учитывается в обеих сменах. При выключенном летнике пятый и шестой
+								сотрудники всё равно получают зоны летника.
+							</p>
+
+							<p data-z-status="" role="status" aria-live="polite"></p>
+						</section>
+</div>
 					<div class="admin-period-bar">
 						<label>
 							Рабочий период
@@ -659,28 +686,7 @@
 						</details>
 					</div>
 					<div id="panel-zones" role="tabpanel" aria-labelledby="tab-zones" hidden="">
-						<section id="zoneSettings" class="card">
-							<h2>Зоны обслуживания</h2>
-							<p data-z-period=""></p>
-
-							<label class="switch-control">
-								<input
-									type="checkbox"
-									role="switch"
-									data-z-terrace=""
-									aria-labelledby="terraceLabel"
-								/>
-								<span class="switch-track" aria-hidden="true"></span>
-								<span id="terraceLabel">Летник выключен</span>
-							</label>
-
-							<p>
-								Зоны распределяются отдельно для утра и вечера. Дневной официант
-								учитывается в обеих сменах. При выключенном летнике пятый и шестой
-								сотрудники всё равно получают зоны летника.
-							</p>
-
-							<p data-z-status="" role="status" aria-live="polite"></p>
+						<section class="card">
 							<details class="accordion" id="zoneSwapAccordion">
 								<summary>Ручной обмен зонами</summary>
 								<div class="accordion-body">
@@ -1256,6 +1262,7 @@
 		<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 		<script src="config.js"></script>
 		<script src="tenant.js"></script>
+		<script src="routes.js"></script>
 		<script src="script.js"></script>
 	</body>
 </html>
