@@ -337,14 +337,28 @@ function renderDraft() {
 		);
 }
 /* Загрузка справочников пользователей и периодов после входа. */
-async function refresh() {
-	profiles = check(await db.from('profiles').select('*').order('name'));
+function periodPreferenceKey() {
+	return 'waiter:period:' + new URL(config.url).hostname + ':' + me.id + ':' + activeBranch;
+}
+function rememberPeriod() {
+	const value = $('#periodSelect').value;
+	if (me && value) {
+		try { localStorage.setItem(periodPreferenceKey(), value); } catch {}
+	}
+}
+async function refresh(options) {
+	profiles = check(await db.rpc('branch_directory')).map(p => ({...p, role:p.role === 'branch_admin' ? 'admin' : p.role}));
+ if(me?.role==='admin') optionList($('#staffMembership'),profiles.filter(p=>p.role==='staff'),'Выберите сотрудника');
 	periods = check(
 		await db.from('periods').select('*').order('start_date', {
 			ascending: false,
 		}),
 	);
-	let current = $('#periodSelect').value;
+	let current = options?.initial ? '' : $('#periodSelect').value;
+	if (!current && me) {
+		try { current = localStorage.getItem(periodPreferenceKey()) || ''; } catch {}
+	}
+	if (options?.preserveEditor && draftDirty && current && !periods.some((p) => String(p.id) === current)) return;
 	$('#periodSelect').innerHTML = periods
 		.map((p) =>
 			renderTemplate('tpl-refresh-option', {
@@ -362,99 +376,121 @@ async function refresh() {
 		);
 		if (currentPeriod) $('#periodSelect').value = currentPeriod.id;
 	}
-	await loadPeriod();
+	rememberPeriod();
+	await loadPeriod(options);
 }
 /* Загрузка версий, назначений, пожеланий и черновика выбранного периода. */
-async function loadPeriod() {
-	let p = period();
-	syncPeriodNavigation();
-	draft = [];
-	draftDirty = false;
-	draftExists = false;
-	$('#draftGrid').innerHTML = '';
-	$('#draftInfo').innerHTML = '';
-	if (!p) {
-		dates = [];
-		prefs = [];
-		assigned = [];
-		versions = [];
-		archiveRows = [];
-		$('#versionLabel').hidden = true;
-		$('#versionSelect').innerHTML = '';
-		renderRequestState();
-		await renderToday();
-		await loadTasks();
-		renderAvailability();
-		$('#scheduleGrid').innerHTML = '';
-		$('#mySchedule').innerHTML = renderTemplate('tpl-load-period-p');
-		return;
-	}
-	dates = days(p);
-	prefs = check(await db.from('availability').select('*').eq('period_id', p.id));
-	versions = check(
-		await db.from('schedule_versions').select('*').order('id', {
-			ascending: false,
-		}),
-	);
-	// Supabase/PostgREST may limit a single response to 1000 rows.
-	// Read every page in deterministic order so newer publications are not omitted.
-	let allRows = [];
-	const assignmentsPageSize = 500;
-	for (let offset = 0; ; offset += assignmentsPageSize) {
-		const page = check(
-			await db
-				.from('assignments')
-				.select('*')
-				.gte('day', dayAdd(p.start_date, -7))
-				.lte('day', dayAdd(p.end_date, 7))
-				.order('version_id', { ascending: true })
-				.order('day', { ascending: true })
-				.order('user_id', { ascending: true })
-				.range(offset, offset + assignmentsPageSize - 1),
-		);
-		allRows.push(...page);
-		if (page.length < assignmentsPageSize) break;
-	}
-	let latest = new Map();
-	versions.forEach((v) => {
-		if (!latest.has(v.period_id)) latest.set(v.period_id, v.id);
-	});
-	assigned = allRows
-		.filter((x) => [...latest.values()].includes(x.version_id))
-		.map((x) => ({
-			...x,
-			period_id: versions.find((v) => v.id === x.version_id).period_id,
-		}));
-	archiveRows = allRows;
-	let pv = versions.filter((v) => v.period_id === p.id);
-	$('#versionLabel').hidden = me.role !== 'admin' || !pv.length;
-	$('#versionSelect').innerHTML = pv
-		.map((v, i) =>
-			renderTemplate('tpl-load-period-option', {
-				versionId: v.id,
-				prefix: i === 0 ? 'Актуальная — ' : '',
-				publishedAt: new Date(v.created_at).toLocaleString('ru-RU'),
-			}),
-		)
-		.join('');
-	renderAvailability();
-	renderSchedule();
-	renderRequestState();
-	await renderToday();
-	await loadTasks();
-	if (me.role === 'admin') {
-		let saved = check(
-			await db.from('schedule_drafts').select('*').eq('period_id', p.id).maybeSingle(),
-		);
-		if (saved) {
-			draft = saved.rows.filter((x) =>
-				profiles.some((p) => p.id === x.user_id && p.role === 'staff'),
-			);
-			draftExists = true;
-			renderDraft();
+let periodRequest = 0;
+let periodLoading = false, editorLoading = false;
+let draftBaseVersion = null;
+
+/* Scheduled refreshes update published data and leave the local editor alone. */
+async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
+	const request = ++periodRequest;
+	const p = period();
+	if (!preserveEditor) $('#syncFeedback').hidden = true;
+	const current = () => request === periodRequest && Boolean(me) && period()?.id === p?.id;
+	const oldLatest = versions.find((v) => v.period_id === p?.id);
+	const selected = $('#versionSelect').value;
+	periodLoading = true;
+	editorLoading = !preserveEditor;
+	if (editorLoading) $('#publish').disabled = true;
+	try {
+		syncPeriodNavigation();
+		if (!p) {
+			if (!current()) return;
+			dates = [];
+			prefs = [];
+			assigned = [];
+			versions = [];
+			archiveRows = [];
+			$('#versionLabel').hidden = true;
+			$('#versionSelect').replaceChildren();
+			$('#scheduleGrid').replaceChildren();
+			$('#mySchedule').innerHTML = renderTemplate('tpl-load-period-p');
+			renderRequestState();
+			if (!preserveEditor) {
+				draft = [];
+				draftDirty = false;
+				draftExists = false;
+				draftBaseVersion = null;
+				$('#draftGrid').replaceChildren();
+				$('#draftInfo').replaceChildren();
+				renderAvailability();
+			}
+		} else {
+			const [loadedVersions, loadedPrefs, saved] = await Promise.all([
+				db.from('schedule_versions').select('*').order('id', { ascending: false }).then(check),
+				preserveEditor ? prefs : db.from('availability').select('*').eq('period_id', p.id).then(check),
+				preserveEditor || me.role !== 'admin' ? null :
+					db.from('schedule_drafts').select('*').eq('period_id', p.id).maybeSingle().then(check),
+			]);
+			if (!current()) return;
+
+			const rows = [];
+			const pageSize = 500;
+			for (let offset = 0; ; offset += pageSize) {
+				const page = check(await db.from('assignments').select('*')
+					.gte('day', dayAdd(p.start_date, -7)).lte('day', dayAdd(p.end_date, 7))
+					.order('version_id', { ascending: true }).order('day', { ascending: true })
+					.order('user_id', { ascending: true }).range(offset, offset + pageSize - 1));
+				if (!current()) return;
+				rows.push(...page);
+				if (page.length < pageSize) break;
+			}
+			const latestByPeriod = new Map();
+			const periodByVersion = new Map();
+			for (const version of loadedVersions) {
+				if (!latestByPeriod.has(version.period_id)) latestByPeriod.set(version.period_id, version.id);
+				periodByVersion.set(version.id, version.period_id);
+			}
+			const latestIds = new Set(latestByPeriod.values());
+			dates = days(p);
+			prefs = loadedPrefs;
+			versions = loadedVersions;
+			assigned = rows.filter((row) => latestIds.has(row.version_id))
+				.map((row) => ({ ...row, period_id: periodByVersion.get(row.version_id) }));
+			archiveRows = rows;
+
+			const localVersions = versions.filter((v) => v.period_id === p.id);
+			$('#versionLabel').hidden = me.role !== 'admin' || !localVersions.length;
+			$('#versionSelect').innerHTML = localVersions.map((v, index) =>
+				renderTemplate('tpl-load-period-option', {
+					versionId: v.id, prefix: index ? '' : 'Актуальная — ',
+					publishedAt: new Date(v.created_at).toLocaleString('ru-RU'),
+				})).join('');
+			if (preserveEditor && selected !== String(oldLatest?.id) &&
+				localVersions.some((v) => String(v.id) === selected)) $('#versionSelect').value = selected;
+
+			if (!preserveEditor) {
+				draft = saved?.rows.filter((row) => profiles.some((p) => p.id === row.user_id && p.role === 'staff')) || [];
+				draftDirty = false;
+				draftExists = Boolean(saved);
+				draftBaseVersion = localVersions[0]?.id ?? null;
+				$('#draftGrid').replaceChildren();
+				$('#draftInfo').replaceChildren();
+				if (draftExists) renderDraft();
+				renderAvailability();
+			} else if (draftDirty && draftBaseVersion !== (localVersions[0]?.id ?? null)) {
+				$('#syncFeedback').textContent = 'График обновился. Несохранённый черновик остаётся в редакторе.';
+				$('#syncFeedback').hidden = false;
+			}
+			renderSchedule();
+			renderRequestState();
+		}
+		if (daily && current()) {
+			await Promise.all([renderToday(), loadTasks()]);
+		}
+	} finally {
+		if (request === periodRequest) {
+			periodLoading = false;
+			editorLoading = false;
+			if (!publishing) $('#publish').disabled = false;
+			queuePortalSync();
 		}
 	}
 }
+
 /* Права и доступность формы пожеланий по статусу сбора. */
 function renderRequestState() {
 	let p = period();
@@ -546,6 +582,7 @@ $('#editPublished').onclick = () => {
 		!confirm('Заменить текущий черновик копией опубликованного графика?')
 	)
 		return;
+	draftBaseVersion = versions.find((v) => v.period_id === period()?.id)?.id ?? null;
 	draft = assigned
 		.filter(
 			(x) =>
@@ -566,35 +603,299 @@ $('#editPublished').onclick = () => {
 	notice('Актуальный график скопирован в черновик.');
 };
 /* Проверка конфигурации Supabase и восстановление авторизованной сессии. */
+let authStorageKey;
+const portalTopics = ['catalog', 'schedule', 'tasks', 'zones'];
+const portalRevisions = new Map();
+const pendingTopics = new Set();
+let authCheck, authAgain = false, authTimer, healthTimer, syncTimer, portalChannel;
+let syncRunning = false;
+let sessionEpoch = 0;
+let exitingSession = false;
+let authRetryDelay = 2000, authFailures = 0, activeBishkekDate;
+
+function displayLogin(message) {
+	$('#tenantControls').hidden = true;
+	$('#sessionStatus').hidden = true;
+	$('#app').hidden = true;
+	$('#login').hidden = false;
+	$('#password').value = '';
+	const savedNotice = sessionStorage.getItem('portal:auth-notice');
+	sessionStorage.removeItem('portal:auth-notice');
+	if (message || savedNotice) notice(message || savedNotice);
+}
+
+function stopSession(message) {
+	activeBranch=tenantUser=tenantRole=''; supportReady=false;
+	sessionEpoch++;
+	periodRequest++;
+	clearTimeout(authTimer);
+	clearTimeout(syncTimer);
+	clearInterval(healthTimer);
+	if (portalChannel) {
+		void db.removeChannel(portalChannel);
+		portalChannel = null;
+	}
+	pendingTopics.clear();
+	portalRevisions.clear();
+	activeBishkekDate = null;
+	me = null;
+	profiles = [];
+	periods = [];
+	versions = [];
+	assigned = [];
+	archiveRows = [];
+	draft = [];
+	draftDirty = false;
+	draftExists = false;
+	draftBaseVersion = null;
+	prefs = [];
+	availabilityDirty = false;
+	$('#dashboardButton').click();
+	displayLogin(message);
+}
+
+function expireSession(message) {
+	const hadPortal = Boolean(me);
+	stopSession(message);
+	localStorage.removeItem(authStorageKey);
+	if (hadPortal) {
+		sessionStorage.setItem('portal:auth-notice', message || 'Войдите в портал снова.');
+		location.reload();
+	}
+}
+
+function showSessionStatus(text) {
+	$('#sessionMessage').textContent = text;
+	$('#sessionStatus').hidden = false;
+	$('#login').hidden = true;
+	$('#app').hidden = true;
+}
+
+function usableSessionResponse(result) {
+	if (!result.error) return true;
+	const code = result.error.code;
+	if ([401, 403].includes(result.error.status ?? result.status) ||
+		['session_not_found', 'refresh_token_not_found', 'refresh_token_already_used', 'user_banned'].includes(code))
+		return false;
+	throw result.error;
+}
+
+async function readPortalRevisions() {
+	const epoch = sessionEpoch;
+	const rows = check(await db.from('branch_revisions').select('topic,revision').eq('branch_id',activeBranch)) || [];
+	if (epoch !== sessionEpoch) return;
+	for (const row of rows) {
+		if (!portalTopics.includes(row.topic)) continue;
+		const revision = Number(row.revision);
+		if (revision > (portalRevisions.get(row.topic) ?? -1)) {
+			portalRevisions.set(row.topic, revision);
+			pendingTopics.add(row.topic);
+		}
+	}
+}
+
+function queuePortalSync(delay = 350) {
+	if (!me || !navigator.onLine || document.hidden || syncTimer || syncRunning || !pendingTopics.size)
+		return;
+	syncTimer = setTimeout(() => {
+		syncTimer = null;
+		void flushPortalSync();
+	}, delay);
+}
+
+async function flushPortalSync() {
+	if (!me || !navigator.onLine || document.hidden || !pendingTopics.size) return;
+	if (publishing || periodLoading) {
+		// The normal foreground operation flushes the queue on completion.
+		return;
+	}
+	const epoch = sessionEpoch;
+	const topics = new Set(pendingTopics);
+	pendingTopics.clear();
+	syncRunning = true;
+	let failed = false;
+	try {
+		const schedule = topics.has('catalog') || topics.has('schedule');
+		if (topics.has('catalog')) await refresh({ preserveEditor: true, daily: false });
+		else if (schedule) await loadPeriod({ preserveEditor: true, daily: false });
+		if (epoch !== sessionEpoch) return;
+		const jobs = [];
+		if (schedule || topics.has('tasks')) jobs.push(loadTasks({ preserveEditor: true }));
+		if (schedule || topics.has('zones')) jobs.push(renderToday({ propagate: true }));
+		await Promise.all(jobs);
+		if (epoch !== sessionEpoch) return;
+		if (schedule || topics.has('tasks')) document.dispatchEvent(new Event('portal:remote-tasks'));
+		if (schedule || topics.has('zones')) document.dispatchEvent(new Event('portal:remote-zones'));
+	} catch {
+		failed = true;
+		if (epoch === sessionEpoch) for (const topic of topics) pendingTopics.add(topic);
+	} finally {
+		syncRunning = false;
+		// The next heartbeat, reconnect or signal retries a failed refresh.
+		if (!failed || epoch !== sessionEpoch) queuePortalSync();
+	}
+}
+
+function startPortalSync() {
+	if (!portalChannel && typeof db.channel === 'function') {
+		const channel = db.channel('portal-revisions:'+activeBranch);
+		portalChannel = channel;
+		channel.on('postgres_changes', {
+			event: 'UPDATE', schema: 'public', table: 'branch_revisions', filter:'branch_id=eq.'+activeBranch,
+		}, ({ new: row }) => {
+			if (channel !== portalChannel || !portalTopics.includes(row.topic)) return;
+			const revision = Number(row.revision);
+			if (revision <= (portalRevisions.get(row.topic) ?? -1)) return;
+			portalRevisions.set(row.topic, revision);
+			pendingTopics.add(row.topic);
+			if (row.topic === 'catalog') scheduleAuthCheck();
+			else queuePortalSync();
+		}).subscribe((status) => {
+			if (channel === portalChannel && status === 'SUBSCRIBED') scheduleAuthCheck();
+		});
+	}
+	if (!healthTimer) healthTimer = setInterval(scheduleAuthCheck, 60000);
+}
+
+async function reconcileSession() {
+	const epoch = sessionEpoch;
+	if (!navigator.onLine) {
+		if (!me) showSessionStatus('Восстановим вход, когда появится интернет.');
+		return;
+	}
+	try {
+		const result = await db.auth.getSession();
+		if (epoch !== sessionEpoch || exitingSession) return;
+		if (!usableSessionResponse(result) || !result.data?.session) {
+			if (me) expireSession();
+			else displayLogin();
+			return;
+		}
+		const { user } = result.data.session;
+		const role = await resolveTenant(user, epoch);
+		if (!role || epoch !== sessionEpoch) return;
+		const profile = await db.from('profiles').select('id,name').eq('id', user.id).maybeSingle();
+		if (epoch !== sessionEpoch || exitingSession) return;
+		if (!usableSessionResponse(profile) || !profile.data) {
+			expireSession('Доступ к порталу отозван или заявка ещё не одобрена.');
+
+			return;
+		}
+		authRetryDelay = 2000;
+		authFailures = 0;
+		profile.data.role = role;
+		if (!me || me.id !== profile.data.id || me.role !== profile.data.role) {
+			if (me) {
+				location.reload();
+				return;
+			}
+			await enter(profile.data);
+		} else {
+			await readPortalRevisions();
+			const today = bishkekToday();
+			if (today !== activeBishkekDate) {
+				activeBishkekDate = today;
+				pendingTopics.add('tasks');
+				pendingTopics.add('zones');
+			}
+		}
+		queuePortalSync();
+	} catch {
+		if (exitingSession) return;
+		if (!me) showSessionStatus('Не удалось проверить сессию. Повторим при восстановлении связи.');
+		const delay = authRetryDelay;
+		authRetryDelay = Math.min(delay * 2, 60000);
+		if (!me && ++authFailures <= 4 && navigator.onLine && !document.hidden) scheduleAuthCheck(delay);
+	}
+}
+
+function scheduleAuthCheck(delay = 0) {
+	if (!db || exitingSession || document.hidden) return;
+	if (authCheck) {
+		if (!delay) authAgain = true;
+		else {
+			clearTimeout(authTimer);
+			authTimer = setTimeout(scheduleAuthCheck, delay);
+		}
+		return;
+	}
+	clearTimeout(authTimer);
+	authTimer = setTimeout(() => {
+		authCheck = reconcileSession().finally(() => {
+			authCheck = null;
+			if (authAgain) {
+				authAgain = false;
+				scheduleAuthCheck();
+			}
+		});
+	}, delay);
+}
+
 async function init() {
-	if (
-		!config?.url?.startsWith('https://') ||
-		!config.anonKey ||
-		config.anonKey.startsWith('YOUR_')
-	) {
-		notice('Сначала подключите Supabase: откройте инструкцию README и заполните config.js.');
+	if (!config?.url?.startsWith('https://') || !config.anonKey || config.anonKey.startsWith('YOUR_')) {
+		displayLogin('Подключение к Supabase не настроено.');
 		$('#loginForm button').disabled = true;
 		return;
 	}
-	db = window.supabase.createClient(config.url, config.anonKey);
-	let { data } = await db.auth.getSession();
-	if (data.session) await enter(data.session.user);
-}
-/* Проверка профиля, переключение интерфейса по роли и загрузка данных. */
-async function enter(user) {
-	me = check(await db.from('profiles').select('*').eq('id', user.id).maybeSingle());
-	if (!me) {
-		await db.auth.signOut();
-		throw Error('Заявка ещё не одобрена. Обратитесь к администратору.');
+	if (!window.supabase) {
+		showSessionStatus('Подключение к Supabase недоступно. Проверьте интернет.');
+		$('#retrySession').onclick = () => location.reload();
+		window.addEventListener('online', () => location.reload(), { once: true });
+		return;
 	}
-	$('#login').hidden = true;
-	$('#app').hidden = false;
+	authStorageKey = 'sb-' + new URL(config.url).hostname.split('.')[0] + '-auth-token';
+	db = window.supabase.createClient(config.url, config.anonKey, {
+		global: { fetch: (url, options={}) => {
+			const headers = new Headers(options.headers);
+			if (activeBranch && String(url).startsWith(config.url + '/rest/v1/')) headers.set('x-branch-id', activeBranch);
+			return fetch(url, {...options,headers});
+		} },
+		auth: { persistSession: true, autoRefreshToken: true, storageKey: authStorageKey },
+	});
+	db.auth.onAuthStateChange?.((event) => {
+		if (event === 'SIGNED_OUT') {
+			if (!exitingSession) expireSession();
+		} else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+			scheduleAuthCheck();
+		}
+	});
+	$('#retrySession').onclick = () => scheduleAuthCheck();
+	window.addEventListener('online', () => { authFailures = 0; scheduleAuthCheck(); });
+	window.addEventListener('pageshow', (event) => { if (event.persisted) scheduleAuthCheck(); });
+	window.addEventListener('storage', (event) => {
+		if (event.key === authStorageKey && !event.newValue && me) expireSession();
+	});
+	document.addEventListener('visibilitychange', () => {
+		if (!document.hidden) scheduleAuthCheck();
+	});
+	scheduleAuthCheck();
+}
+
+/* Called only after the server confirms that the current session can read its profile. */
+async function enter(profile) {
+	const epoch = sessionEpoch;
+	showSessionStatus('Загружаем данные портала…');
+	me = profile;
 	$('#account').textContent = me.name;
 	$('#adminTab').hidden = me.role !== 'admin';
 	$('#myShiftsCard').hidden = me.role !== 'staff';
-	await refresh();
-	if (me.role === 'admin') await loadRegistrationRequests();
+	try {
+		await readPortalRevisions();
+		pendingTopics.clear();
+		activeBishkekDate = bishkekToday();
+		await refresh({ initial: true });
+		if (epoch !== sessionEpoch) return;
+		if (me.role === 'admin') await loadRegistrationRequests();
+		if (epoch !== sessionEpoch) return;
+		$('#sessionStatus').hidden = true;
+		$('#app').hidden = false;
+		startPortalSync();
+	} catch (error) {
+		if (epoch === sessionEpoch) me = null;
+		throw error;
+	}
 }
+
 /* Обёртка обработчиков: ошибки показываются в уведомлении и консоли. */
 function run(fn) {
 	return async (e) => {
@@ -602,7 +903,6 @@ function run(fn) {
 			await fn(e);
 		} catch (err) {
 			notice('Ошибка: ' + (err.message || err));
-			console.error(err);
 		}
 	};
 }
@@ -620,18 +920,20 @@ $('#registerForm').onsubmit = run(async (e) => {
 	e.preventDefault();
 	let name = $('#registerName').value.trim();
 	if (name.length < 2) throw Error('Введите имя и фамилию.');
+	const password = $('#registerPassword').value;
+	$('#registerPassword').value = '';
 	let result = await db.auth.signUp({
 		email: $('#registerEmail').value.trim(),
-		password: $('#registerPassword').value,
+		password,
 		options: {
 			data: {
+				branch_invite: $('#registerInvite').value.trim(),
 				name,
 			},
 		},
 	});
 	check(result);
-	if (result.data.session) await db.auth.signOut();
-	$('#registerPassword').value = '';
+	if (result.data.session) await db.auth.signOut({ scope: 'local' });
 	$('#registerForm').hidden = true;
 	$('#loginForm').hidden = false;
 	$('#showRegister').hidden = false;
@@ -682,7 +984,7 @@ async function loadRegistrationRequests() {
 						}),
 					);
 					await loadRegistrationRequests();
-					await refresh();
+					await refresh({ preserveEditor: true });
 					notice('Заявка одобрена.');
 				} finally {
 					b.disabled = false;
@@ -690,19 +992,34 @@ async function loadRegistrationRequests() {
 			})),
 	);
 }
+$('#revokeStaff').onsubmit = run(async event=>{
+ event.preventDefault();
+ const uid=$('#staffMembership').value;
+ if(!uid || !confirm('Отозвать доступ сотрудника к этому филиалу?'))return;
+ check(await db.rpc('revoke_staff',{uid}));
+ await refresh({preserveEditor:true});
+ notice('Доступ сотрудника к филиалу отозван.');
+});
+$('#issueInvite').onclick = run(async () => { $('#issuedInvite').textContent = check(await db.rpc('issue_branch_invite')); });
+$('#tenantLogout').onclick = () => $('#logout').click();
 $('#refreshRequests').onclick = run(loadRegistrationRequests);
 $('#loginForm').onsubmit = run(async (e) => {
 	e.preventDefault();
-	let r = await db.auth.signInWithPassword({
-		email: $('#email').value,
-		password: $('#password').value,
-	});
-	check(r);
-	await enter(r.data.user);
+	const password = $('#password').value;
+	$('#password').value = '';
+	check(await db.auth.signInWithPassword({ email: $('#email').value, password }));
+	showSessionStatus('Проверяем доступ к порталу…');
+	scheduleAuthCheck();
 });
 $('#logout').onclick = run(async () => {
-	check(await db.auth.signOut());
-	location.reload();
+	exitingSession = true;
+	stopSession();
+	try {
+		await db.auth.signOut({ scope: 'local' });
+	} finally {
+		localStorage.removeItem(authStorageKey);
+		location.reload();
+	}
 });
 $('#dashboardButton').onclick = () => {
 	$('#dashboard').hidden = false;
@@ -727,6 +1044,7 @@ $('#periodSelect').onchange = run(async () => {
 		syncPeriodNavigation();
 		return;
 	}
+	rememberPeriod();
 	await loadPeriod();
 	selectedPeriod = $('#periodSelect').value;
 });
@@ -808,10 +1126,12 @@ $('#periodForm').onsubmit = run(async (e) => {
 	);
 	await refresh();
 	$('#periodSelect').value = x.id;
+	rememberPeriod();
 	await loadPeriod();
 	notice('Период создан.');
 });
 $('#generate').onclick = run(async () => {
+	if (editorLoading) return;
 	if (!period()) throw Error('Сначала создайте период.');
 	if ((draftDirty || draftExists) && !confirm('Заменить текущий черновик новым?')) return;
 	let boundary = assigned.filter((x) => !dates.includes(x.day));
@@ -879,12 +1199,14 @@ $('#generate').onclick = run(async () => {
 			best = rows;
 		}
 	}
+	draftBaseVersion = versions.find((v) => v.period_id === period()?.id)?.id ?? null;
 	draft = best;
 	draftDirty = true;
 	renderDraft();
 	notice('Черновик составлен. Проверьте его и исправьте при необходимости.');
 });
 $('#saveDraft').onclick = run(async () => {
+	if (editorLoading) return;
 	if (!period()) throw Error('Сначала выберите период.');
 	check(
 		await db.from('schedule_drafts').upsert(
@@ -903,36 +1225,6 @@ $('#saveDraft').onclick = run(async () => {
 	notice('Черновик сохранён.');
 });
 let publishing = false;
-let unfinishedPublication = null;
-/* Проверка серверного автораспределения. Повторная попытка не создаёт публикацию. */
-async function finishPublication(job) {
-	const errors = [];
-	for (const [stage, table, rpc] of [
-		['tasks', 'task_items', 'generate_tasks_for_version'],
-		['zones', 'zone_assignments', 'generate_zones_for_version'],
-	]) {
-		if (job[stage]) continue;
-		try {
-			// Триггеры базы могут уже распределить всё в транзакции публикации.
-			const existing = check(
-				await db.from(table).select('version_id').eq('version_id', job.version).limit(1),
-			);
-			if (!existing.length) check(await db.rpc(rpc, { p_version: job.version }));
-			job[stage] = true;
-		} catch (error) {
-			errors.push(`${stage === 'tasks' ? 'Задачи' : 'Зоны'}: ${error.message}`);
-		}
-	}
-	unfinishedPublication = errors.length ? job : null;
-	$('#publicationStatus').hidden = false;
-	$('#publicationMessage').textContent = errors.length
-		? `График опубликован. Распределение завершено не полностью. ${errors.join(' ')}. Повторите незавершённые этапы.`
-		: 'График опубликован. Автораспределение задач и зон выполнено. Назначения можно проверить в соответствующих вкладках.';
-	$('#retryPublication').hidden = !errors.length;
-	await loadPeriod();
-	document.dispatchEvent(new Event('portal:data-changed'));
-	if (!errors.length) notice('График опубликован, задачи и зоны обработаны.');
-}
 function lockPublication(locked) {
 	publishing = locked;
 	for (const id of [
@@ -942,66 +1234,67 @@ function lockPublication(locked) {
 		'editPublished',
 		'periodSelect',
 		'adminPeriodSelect',
-		'retryPublication',
 	])
 		$('#' + id).disabled = locked;
 	document.querySelectorAll('[data-period-step]').forEach((b) => (b.disabled = locked));
-	if (!locked) syncPeriodNavigation();
+	if (!locked) { syncPeriodNavigation(); queuePortalSync(); }
 }
+function publicationStorageKey(periodId) {
+	return 'schedule:publication:' + config.url + ':' + me.id + ':' + activeBranch + ':' + periodId;
+}
+
 $('#publish').onclick = run(async () => {
-	if (publishing) return;
-	if (!period() || !draft.length) throw Error('Сначала составьте черновик.');
-	const warnings = issues(draft);
-	if (
-		warnings.length &&
-		!confirm(`Есть предупреждения (${warnings.length}). Всё равно опубликовать?`)
-	)
-		return;
-	if (!confirm('Опубликовать график для всех сотрудников и распределить задачи и зоны?')) return;
+	if (publishing || editorLoading) return;
 	const p = period();
+	if (!p) throw Error('Сначала выберите период.');
+	const key = publicationStorageKey(p.id);
+	const saved = localStorage.getItem(key);
+	let request = saved ? JSON.parse(saved) : null;
+
+	if (request) {
+		if (!confirm('Повторить предыдущую попытку с тем же графиком?')) return;
+	} else {
+		if (!draft.length) throw Error('Сначала составьте черновик.');
+		const warnings = issues(draft);
+		if (warnings.length && !confirm(`Есть предупреждения (${warnings.length}). Всё равно опубликовать?`))
+			return;
+		if (!confirm('Опубликовать график для всех сотрудников и распределить задачи и зоны?')) return;
+
+		request = {
+			p_period_id: p.id,
+			p_rows: draft.map(({ user_id, day, shift }) => ({ user_id, day, shift })),
+			p_expected_version: draftBaseVersion,
+			p_request_id: crypto.randomUUID(),
+		};
+		localStorage.setItem(key, JSON.stringify(request));
+	}
+
+	const clearRequest = () => {
+		if (JSON.parse(localStorage.getItem(key))?.p_request_id === request.p_request_id)
+			localStorage.removeItem(key);
+	};
+
 	lockPublication(true);
 	try {
-		check(
-			await db
-				.from('schedule_drafts')
-				.upsert(
-					{ period_id: p.id, rows: draft, updated_at: new Date().toISOString() },
-					{ onConflict: 'period_id' },
-				),
-		);
-		check(
-			await db.rpc('publish_schedule', {
-				p_period_id: p.id,
-				p_rows: draft.map((x) => ({ user_id: x.user_id, day: x.day, shift: x.shift })),
-			}),
-		);
+		const result = await db.rpc('publish_schedule_once', request);
+		if (result.error) {
+			// A PostgreSQL error confirms rollback. Transport and gateway failures
+			// are ambiguous and must retain the original request for retry.
+			if (/^(?:P0001|PT409|22[A-Z0-9]{3}|23[A-Z0-9]{3})$/.test(result.error.code)) {
+				clearRequest();
+				throw result.error;
+			}
+			throw Error('Ответ о публикации не подтверждён. Нажмите «Опубликовать» для безопасного повтора.');
+		}
+
+		clearRequest();
 		draftDirty = false;
 		draftExists = true;
 		$('#publicationStatus').hidden = false;
-		$('#publicationMessage').textContent = 'График опубликован. Проверяем распределение…';
-		$('#retryPublication').hidden = true;
-		const latest = check(
-			await db
-				.from('schedule_versions')
-				.select('id')
-				.eq('period_id', p.id)
-				.order('id', { ascending: false })
-				.limit(1),
-		);
-		if (!latest[0])
-			throw Error(
-				'Публикация сохранена, но её версия не загрузилась. Обновите страницу перед повторной попыткой.',
-			);
-		await finishPublication({ version: latest[0].id, period: p.id });
-	} finally {
-		lockPublication(false);
-	}
-});
-$('#retryPublication').onclick = run(async () => {
-	if (!unfinishedPublication || publishing) return;
-	lockPublication(true);
-	try {
-		await finishPublication(unfinishedPublication);
+		$('#publicationMessage').textContent = 'График опубликован. Задачи и зоны обработаны.';
+		await loadPeriod();
+		document.dispatchEvent(new Event('portal:data-changed'));
+		notice('График опубликован, задачи и зоны обработаны.');
 	} finally {
 		lockPublication(false);
 	}
@@ -1089,7 +1382,7 @@ function taskGroups(tasks, prefix, editable = false) {
 		})
 		.join('');
 }
-async function loadTasks() {
+async function loadTasks({ preserveEditor = false } = {}) {
 	const token = ++tasksRequest;
 	const card = $('#tasksCard'),
 		list = $('#taskList');
@@ -1099,7 +1392,7 @@ async function loadTasks() {
 		list.replaceChildren();
 		return;
 	}
-	if (me.role === 'admin') {
+	if (me.role === 'admin' && !preserveEditor) {
 		const p = period();
 		if (
 			p &&
@@ -1785,8 +2078,9 @@ if (taskForm) {
 		populatePeriods();
 		void load();
 	});
-	for (const event of ['portal:tasks-changed', 'portal:data-changed'])
+	for (const event of ['portal:tasks-changed', 'portal:data-changed', 'portal:remote-tasks'])
 		document.addEventListener(event, () => {
+			if (event === 'portal:remote-tasks' && (!$('#historyAccordion').open || $('#panel-tasks').hidden || $('#admin').hidden || $('[data-history-editor]:not([hidden])'))) return;
 			populatePeriods();
 			void load();
 		});
@@ -1908,7 +2202,7 @@ if (taskForm) {
 	};
 
 	// Заменяем вывод блока «Сегодня на смене».
-	renderToday = async function () {
+	renderToday = async function ({ propagate = false } = {}) {
 		const token = ++todayRequest;
 		const today = bishkekToday();
 		const content = document.querySelector('#todayContent');
@@ -1957,7 +2251,7 @@ if (taskForm) {
 					.eq('day', today),
 			]);
 			const roster = check(results[0]);
-			const zones = results[1].error ? [] : results[1].data;
+			const zones = propagate ? check(results[1]) : results[1].data || [];
 			if (token !== todayRequest) return;
 
 			// Не показываем смесь данных разных публикаций.
@@ -1973,6 +2267,7 @@ if (taskForm) {
 			);
 			if (token !== todayRequest) return;
 			if (latest[0]?.id !== version) {
+				if (propagate) throw Error('График изменился во время загрузки');
 				content.textContent = 'График изменился. Обновите страницу.';
 				return;
 			}
@@ -2077,6 +2372,7 @@ if (taskForm) {
 			});
 		} catch (error) {
 			if (token !== todayRequest) return;
+			if (propagate) throw error;
 			content.textContent = `Не удалось загрузить смену: ${error.message || 'ошибка'}`;
 		}
 	};
@@ -2288,8 +2584,8 @@ if (taskForm) {
 			updatePreview();
 		}
 	};
-	for (const event of ['portal:zones-changed', 'portal:data-changed'])
-		document.addEventListener(event, () => void loadZones());
+	for (const event of ['portal:zones-changed', 'portal:data-changed', 'portal:remote-zones'])
+		document.addEventListener(event, () => { if (event !== 'portal:remote-zones' || (!$( '#admin').hidden && !$( '#panel-zones').hidden)) void loadZones(); });
 	document.addEventListener('portal:zone-date', (event) => {
 		if (event.detail >= bishkekToday()) {
 			date.value = event.detail;
@@ -2540,8 +2836,8 @@ adminTabs.forEach((button, index) => {
 		renderCalendar();
 		void load();
 	});
-	for (const event of ['portal:zones-changed', 'portal:data-changed'])
-		document.addEventListener(event, () => void load());
+	for (const event of ['portal:zones-changed', 'portal:data-changed', 'portal:remote-zones'])
+		document.addEventListener(event, () => { if (event !== 'portal:remote-zones' || (!$( '#admin').hidden && !$( '#panel-zones').hidden)) void load(); });
 	renderCalendar();
 })();
 

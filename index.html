@@ -11,8 +11,7 @@
 			<div class="brand">
 				☕
 				<span>
-					Бублик
-					<small>10-й микрорайон</small>
+					Детский сад
 				</span>
 			</div>
 			<div id="account"></div>
@@ -20,7 +19,11 @@
 		<main>
 			<div id="status" class="toast" role="status" aria-live="polite" hidden=""></div>
 			<!-- Авторизация и регистрация. Доступ подтверждает администратор. -->
-			<section id="login" class="card narrow">
+			<section id="sessionStatus" class="card narrow" aria-live="polite">
+				<p id="sessionMessage">Восстанавливаем сессию…</p>
+				<button id="retrySession" type="button" class="secondary">Проверить связь</button>
+			</section>
+			<section id="login" class="card narrow" hidden>
 				<span class="tag">ДОБРО ПОЖАЛОВАТЬ</span>
 				<h1>Планируем вместе</h1>
 				<p>Войдите, чтобы отметить доступные дни и посмотреть график.</p>
@@ -67,6 +70,7 @@
 							autocomplete="new-password"
 						/>
 					</label>
+					<label>Приглашение филиала<input id="registerInvite" required autocomplete="off"></label>
 					<button>Отправить заявку</button>
 					<button type="button" id="showLogin" class="secondary">
 						Вернуться ко входу
@@ -75,7 +79,22 @@
 				<p class="hint">После регистрации администратор подтвердит доступ.</p>
 			</section>
 			<!-- Рабочая область: выбор периода, главная и панель администратора. -->
-			<div id="app" hidden="">
+			<section id="tenantControls" class="card" hidden>
+ <strong id="tenantMessage"></strong>
+ <label id="branchPickerLabel">Рабочий филиал<select id="branchPicker"></select></label>
+ <details id="manageTenants" hidden><summary>Управление организацией</summary>
+ <form id="manageTenantsForm"><label>Действие<select id="manageAction"></select></label>
+ <label id="manageOrgLabel">Организация<select id="manageOrg"></select></label>
+ <label id="manageBranchLabel">Филиал<select id="manageBranch"></select></label>
+ <label id="manageNameLabel">Название<input id="manageName" maxlength="120"></label>
+ <label id="manageUserLabel">UUID аккаунта<input id="manageUser" autocomplete="off"></label>
+ <label id="manageModuleLabel">Модуль<select id="manageModule"><option value="schedule">Графики</option><option value="tasks">Задачи</option><option value="zones">Зоны</option></select></label>
+ <label id="manageFlagLabel"><input id="manageEnabled" type="checkbox"> Доступ включён</label>
+ <button>Сохранить</button></form></details>
+ <details><summary>Присоединиться к филиалу</summary><form id="tenantJoin"><label>Приглашение<input id="joinCode" required></label><button>Отправить заявку</button></form></details>
+ <button id="tenantLogout" type="button" class="secondary">Выйти из аккаунта</button>
+ </section>
+ <div id="app" hidden="">
 				<div class="hero">
 					<div>
 						<span class="tag">ДЕТСКИЙ САД</span>
@@ -185,13 +204,17 @@
 						<div class="accordion-body">
 							<div class="row">
 								<div>
-									<p>Проверьте имя и почту, затем выберите роль.</p>
+									<p>Проверьте имя и почту перед предоставлением доступа сотруднику.</p>
 								</div>
 								<button id="refreshRequests" class="secondary">
 									Обновить заявки
 								</button>
 							</div>
+							<button type="button" id="issueInvite">Создать приглашение</button><output id="issuedInvite"></output>
 							<div id="registrationRequests"></div>
+ <details><summary>Доступ сотрудников филиала</summary>
+ <form id="revokeStaff"><label>Сотрудник<select id="staffMembership"></select></label><button type="submit" class="secondary">Отозвать доступ</button></form>
+ </details>
 						</div>
 					</details>
 					<nav class="admin-tabs" role="tablist" aria-label="Разделы админки">
@@ -297,15 +320,8 @@
 							</div>
 							<div id="publicationStatus" class="notice" hidden="" role="status">
 								<p id="publicationMessage"></p>
-								<button
-									type="button"
-									class="secondary"
-									id="retryPublication"
-									hidden=""
-								>
-									Повторить незавершённые этапы
-								</button>
 							</div>
+							<p id="syncFeedback" class="notice" role="status" hidden></p>
 							<div id="draftInfo"></div>
 							<div id="draftGrid" class="scroll"></div>
 							<p class="hint">
@@ -932,7 +948,6 @@
 					Роль
 					<select data-role="{{roleUserId}}">
 						<option value="staff">Официант</option>
-						<option value="admin">Администратор</option>
 					</select>
 				</label>
 				<button data-approve="{{approveUserId}}">Одобрить</button>
@@ -1240,6 +1255,7 @@
 		</script>
 		<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 		<script src="config.js"></script>
+		<script src="tenant.js"></script>
 		<script src="script.js"></script>
 	</body>
 </html>

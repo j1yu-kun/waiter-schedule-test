@@ -1178,3 +1178,8 @@ body:has(dialog[open]) {
 		grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
 	}
 }
+
+body[data-modules]:not([data-modules~="schedule"]) :is(#availability,#schedule,#panel-schedule,#tab-schedule,#myShiftsCard),
+body[data-modules]:not([data-modules~="tasks"]) :is(#tasksCard,#panel-tasks,#tab-tasks),
+body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#tab-zones,#todayContent){display:none!important}
+#issuedInvite { overflow-wrap:anywhere; }
