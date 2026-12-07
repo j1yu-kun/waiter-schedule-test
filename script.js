@@ -1155,9 +1155,16 @@ $('#registerForm').onsubmit = run(async (e) => {
 		},
 	});
 	check(result);
-	if (result.data.session) await db.auth.signOut({ scope: 'local' });
+	const confirmed = Boolean(result.data.session);
+	if (confirmed) await db.auth.signOut({ scope: 'local' });
 	if (slug) navigatePortal('login');
 	else showLoginForm();
+	if (confirmed) {
+		notice(adminInvite || moderatorInvite
+			? 'Аккаунт создан. Войдите, чтобы принять приглашение.'
+			: 'Аккаунт создан. Войдите, чтобы проверить статус заявки.');
+		return;
+	}
 	notice(
 		adminInvite || moderatorInvite ? 'Подтвердите почту по ссылке из письма и войдите в аккаунт.' :
 		'Проверьте письмо для подтверждения почты. Если аккаунт уже существует, войдите и откройте ссылку регистрации снова.',
