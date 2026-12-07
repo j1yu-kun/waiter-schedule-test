@@ -1,18 +1,23 @@
 // A switch creates a new document. Old requests and event handlers cannot paint the new context.
 let activeBranch = '', tenantUser = '', tenantRole = '', supportReady = false;
 let tenantData = null;
+let resolvedWorkspaceSlug = '';
 const prefKey = uid => 'waiter:branch:' + config.url + ':' + uid;
-function switchBranch(uid, value) {
+const workspacePrefKey = (uid, slug) => prefKey(uid) + ':' + slug;
+function switchBranch(uid, value, route = 'home') {
  if (publishing) { notice('Дождитесь завершения публикации графика.'); return false; }
  if (draftDirty && !storeLocalDraft()) {
   notice('Сохраните черновик в редакторе перед сменой филиала.');
   return false;
  }
+ const branch = tenantData?.branches.find(row => row.id === value);
+ const org = tenantData?.organizations.find(row => row.id === branch?.organization_id);
  draftDirty=false;
  localStorage.setItem(prefKey(uid),value);
+ if (org?.slug) localStorage.setItem(workspacePrefKey(uid, org.slug), value);
  document.querySelector('main').hidden=true;
  stopSession();
- history.replaceState(null, '', location.pathname + location.search + (value ? '#/home' : '#/platform'));
+ history.replaceState(null, '', location.pathname + location.search + (value ? workspaceHash(org?.slug, route) : '#/platform'));
  location.reload();
  return true;
 }
@@ -39,6 +44,7 @@ function renderTenantControls(data, operational) {
  $('#manageTenants').onclick = () => navigatePortal(portalRoute() === route && activeBranch ? 'home' : route);
  $('#leaveSupport').hidden = !supportReady;
  $('#leaveSupport').onclick = run(async () => {
+  if (publishing) throw Error('Дождитесь завершения публикации графика.');
   if (draftDirty && !storeLocalDraft()) throw Error('Сохраните черновик в редакторе перед выходом.');
   check(await db.rpc('leave_support_branch'));
   switchBranch(tenantUser, '');
@@ -48,37 +54,45 @@ function renderTenantControls(data, operational) {
  };
 }
 async function resolveTenant(user,epoch) {
- const data=check(await db.rpc('tenant_contexts'));
+ const data=check(await db.rpc('workspace_contexts'));
  if(epoch!==sessionEpoch || exitingSession)return null;
  if(!data.active_session){expireSession('Доступ отозван.');return null;}
- const eligible=data.branches.filter(b=>b.role && (data.platform_admin||b.active));
+ const { slug } = decodePortalRoute();
+ const workspace = data.organizations.find(org => org.slug === slug && org.active);
+ const operational=data.branches.filter(b=>b.role && (data.platform_admin||b.active));
+ const eligible=slug ? operational.filter(b=>b.organization_id===workspace?.id) : operational;
  if(tenantUser && tenantUser!==user.id){location.reload();return null;}
  tenantUser=user.id;
+ resolvedWorkspaceSlug = slug;
+ $('#workspaceLanding').hidden = true;
+ $('#account').textContent = data.account_name || me?.name || user.user_metadata?.name || user.email || 'Аккаунт';
  if(activeBranch && !eligible.some(b=>b.id===activeBranch)){
   document.querySelector('main').hidden=true;location.reload();return null;
  }
- const saved=localStorage.getItem(prefKey(user.id));
- const selected=eligible.find(b=>b.id===(activeBranch||saved)) || (!data.platform_admin && eligible.length===1?eligible[0]:null);
+ const saved=(slug ? localStorage.getItem(workspacePrefKey(user.id, slug)) : null) || localStorage.getItem(prefKey(user.id));
+ const adminRoute = !!slug && portalRoute().startsWith('admin/');
+ const workingChoices = adminRoute && eligible.some(b => b.role === 'branch_admin') ?
+  eligible.filter(b => b.role === 'branch_admin') : eligible;
+ const selected=eligible.find(b=>b.id===activeBranch) || workingChoices.find(b=>b.id===saved) ||
+  (!data.platform_admin && (slug || workingChoices.length===1) ? workingChoices[0] : null);
  const newRole=selected?.role||'';
  if(tenantRole && tenantRole!==newRole){document.querySelector('main').hidden=true;location.reload();return null;}
  tenantRole=newRole;activeBranch=selected?.id||'';
- if(activeBranch)localStorage.setItem(prefKey(user.id),activeBranch);
+ if (activeBranch) {
+  localStorage.setItem(prefKey(user.id),activeBranch);
+  if (slug) localStorage.setItem(workspacePrefKey(user.id,slug),activeBranch);
+ }
  if(activeBranch && data.platform_admin && !supportReady){
   check(await db.rpc('enter_support_branch',{bid:activeBranch}));supportReady=true;
  }
  tenantData = data;
- renderTenantControls(data,eligible);
- $('#tenantLogout').hidden=!!activeBranch;
- const joinToken = routeInvite('join');
- if (joinToken && !$('#joinCode').value) {
-  $('#joinCode').value = joinToken;
-  $('#tenantJoin').closest('details').open = true;
- }
- $('#tenantJoin').onsubmit=run(async e=>{e.preventDefault();check(await db.rpc('join_branch',{code_value:$('#joinCode').value.trim()}));$('#joinCode').value='';if (routeInvite('join')) navigatePortal('home');notice('Заявка передана администратору филиала.');});
+ renderNotificationCount(data.unread_notifications ?? 0);
+ if ($('#notificationCenter').open) queueNotificationRefresh();
+ renderTenantControls(data,operational);
  if(!activeBranch){
   $('#login').hidden=true;$('#sessionStatus').hidden=true;$('#app').hidden=true;
-  $('#tenantMessage').textContent=eligible.length?'Выберите филиал для работы.':data.platform_admin||data.organizations.some(o=>o.moderator)?'Управление организацией':'Для доступа требуется одобрение администратора филиала.';
-  if(!healthTimer) healthTimer=setInterval(scheduleAuthCheck,60000);
+  $('#tenantMessage').textContent=slug && !workspace?'Доступ к организации не предоставлен.':eligible.length?'Выберите филиал для работы.':data.platform_admin||data.organizations.some(o=>o.moderator)?'Управление организацией':'Для доступа требуется одобрение администратора филиала.';
+  startPortalSync();
   if ($('#managementView').hidden) void applyPortalRoute();
   return null;
  }
@@ -86,10 +100,13 @@ async function resolveTenant(user,epoch) {
  if(epoch!==sessionEpoch || exitingSession)return null;
  document.body.dataset.modules=modules.join(' ');
  const org=data.organizations.find(o=>o.id===selected.organization_id);
+ if (slug && ['', 'login'].includes(portalRoute())) {
+  history.replaceState(null, '', location.pathname + location.search + workspaceHash(slug, 'home'));
+ }
  const contextName = [org?.name,selected.name].filter(Boolean).join(' · ');
  $('#tenantMessage').textContent = contextName;
  $('#supportBanner').hidden = !supportReady;
- $('#supportBanner').textContent = supportReady ? 'Режим поддержки · ' + contextName : '';
+ $('#supportContext').textContent = supportReady ? 'Режим поддержки · ' + contextName : '';
  if (me?.role === 'admin' && portalRoute().startsWith('admin/')) {
   const view = portalRoute().slice(6);
   const module = view === 'settings' ? 'zones' : view;

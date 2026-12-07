@@ -53,14 +53,14 @@ async function manage(action, { org, branch, user, value } = {}) {
 
 let currentOrganization;
 
-window.renderManagement = async function (panel, data, current) {
+window.renderManagement = async function (panel, data, current, scope = null) {
 	const platform = data.platform_admin;
-	const orgs = data.organizations.filter(org => platform || org.moderator);
+	const orgs = data.organizations.filter(org => (platform || org.moderator) && (!scope || org.id === scope));
 	const update = async () => {
-		const next = check(await db.rpc('tenant_contexts'));
+		const next = check(await db.rpc('workspace_contexts'));
 		if (!current()) return;
 		tenantData = next;
-		await window.renderManagement(panel, next, current);
+		await window.renderManagement(panel, next, current, scope);
 		notice('Изменение сохранено.');
 	};
 	const title = element('h1', platform ? 'Панель платформы' : 'Панель организации', { id: 'managementTitle' });
@@ -69,15 +69,25 @@ window.renderManagement = async function (panel, data, current) {
 	orgSelect.value = orgs.some(org => org.id === currentOrganization) ? currentOrganization : orgs[0]?.id ?? '';
 	orgSelect.onchange = () => {
 		currentOrganization = orgSelect.value;
-		void window.renderManagement(panel, data, current);
+		void window.renderManagement(panel, data, current, scope);
 	};
 	panel.replaceChildren(title);
 	if (activeBranch && !platform) panel.append(button('К рабочему филиалу', () => navigatePortal('home')));
-	if (platform) panel.append(details('Создать организацию',
-		form('Название', element('input', null, { required: true, maxLength: 120 }), 'Создать', async value => {
-			currentOrganization = await manage('create_org', { value });
+	if (platform) {
+		const name = element('input', null, { required: true, maxLength: 120 });
+		const slug = element('input', null, { required: true, pattern: '[a-z][a-z0-9\\-]{0,61}[a-z0-9]', maxLength: 63 });
+		const logo = element('input', null, { type: 'url', maxLength: 1024 });
+		const create = element('form', [field('Название', name), field('Адрес организации', slug),
+			field('HTTPS-ссылка на логотип', logo), element('button', 'Создать')]);
+		create.onsubmit = run(async event => {
+			event.preventDefault();
+			currentOrganization = check(await db.rpc('create_workspace', {
+				workspace_name: name.value.trim(), workspace_slug: slug.value.trim(), workspace_logo: logo.value.trim(),
+			}));
 			await update();
-		})));
+		});
+		panel.append(details('Создать организацию', create));
+	}
 	const org = orgs.find(org => org.id === orgSelect.value);
 	if (!org) {
 		panel.append(element('p', 'Нет доступных организаций.'));
@@ -89,6 +99,12 @@ window.renderManagement = async function (panel, data, current) {
 		element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'),
 	], { className: 'management-card' });
 	panel.append(field('Организация', orgSelect), card);
+	if (org.slug) {
+		card.append(button('Скопировать ссылку регистрации', () => copyRegistrationLink(org.slug)));
+		if (org.moderator && !scope) card.append(button('Открыть пространство организации', () => {
+			location.hash = workspaceHash(org.slug, 'moderator');
+		}));
+	}
 
 	function members(branch) {
 		const section = element('div');
@@ -114,7 +130,7 @@ window.renderManagement = async function (panel, data, current) {
 			])));
 			status.textContent = rows.length ? '' : phrase ? 'Пользователи не найдены.' : 'Назначений пока нет.';
 		};
-		section.append(form('Поиск по имени или email', search, 'Найти', load), status, people);
+		section.append(form('Поиск по имени', search, 'Найти', load), status, people);
 		const disclosure = details(branch ? 'Администраторы филиала' : 'Модераторы организации', section);
 		disclosure.addEventListener('toggle', run(async () => {
 			if (disclosure.open) await load(search.value.trim());
@@ -123,6 +139,16 @@ window.renderManagement = async function (panel, data, current) {
 	}
 
 	if (platform) {
+		const moderatorLink = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для модератора' });
+		card.append(details('Пригласить модератора',
+			form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
+				const token = check(await db.rpc('issue_moderator_invite', { org: org.id, address }));
+				const url = new URL(location.pathname, location.origin);
+				url.hash = '/moderator-invite/' + token;
+				moderatorLink.value = url.href;
+				moderatorLink.hidden = false;
+				moderatorLink.select();
+			}), moderatorLink));
 		const toggleOrg = button(org.active ? 'Заблокировать организацию' : 'Разблокировать организацию', async () => {
 			if (org.active && !confirm('Заблокировать доступ к организации «' + org.name + '»?')) return;
 			await manage('set_org_active', { org: org.id, value: !org.active });
@@ -171,7 +197,12 @@ window.renderManagement = async function (panel, data, current) {
 			element('h3', branch.name), element('p', branch.active ? 'Активен' : 'Доступ закрыт'),
 			members(branch),
 		], { className: 'management-card' });
-		if (branch.active) branchCard.append(invite);
+		if (branch.active) branchCard.append(invite, button(
+			branch.registration_open ? 'Закрыть регистрацию' : 'Открыть регистрацию', async () => {
+				check(await db.rpc('set_workspace_registration', { bid: branch.id, enabled: !branch.registration_open }));
+				await update();
+			},
+		));
 		if (platform) branchCard.append(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
 		cards.append(branchCard);
 	}

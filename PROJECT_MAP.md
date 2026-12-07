@@ -59,3 +59,8 @@
 [Маршруты, границы модулей и хранение контекста](UI_ARCHITECTURE.md) описывают слой [routes.js](routes.js) и отложенные представления в `views/`. [Продуктовые требования](PRODUCT_REQUIREMENTS.md) и [дорожная карта](PRODUCT_ROADMAP.md) фиксируют полномочия и будущие модули. [Отчёт о производительности](PERFORMANCE_AUDIT.md) содержит методику, результаты и статус ручной приёмки.
 
 Клиент `cadb7ec` размещён на [TEST Pages](https://j1yu-kun.github.io/waiter-schedule-test/). Миграция `20261207140000` применена к Supabase TEST `bobmsfmxwpaccobbtwvw`. [Приёмка опубликованной SPA](FULL_AUDIT_REPORT.md#публикация-spa-на-test-pages)
+
+## Рабочие пространства и регистрация
+
+- [Маршруты и шапка](UI_ARCHITECTURE.md#маршруты-организации) реализованы в `routes.js` и `tenant.js`. Общая регистрация использует очередь заявок, а контакты открывает [отложенный справочник](views/employees.js).
+- [Архитектура уведомлений](NOTIFICATION_ARCHITECTURE.md) описывает серверных производителей событий и клиентский модуль [notifications.js](notifications.js). [Порядок применения миграций](supabase/migrations/README.md#рабочие-пространства-и-уведомления)

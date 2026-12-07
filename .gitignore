@@ -1,0 +1,8 @@
+node_modules/
+playwright-report/
+test-results/
+dist/
+playwright/.auth/
+.env
+.env.*
+!/.env.example

@@ -14,11 +14,35 @@
 					Детский сад
 				</span>
 			</div>
-			<div id="account"></div>
+			<div id="tenantControls" hidden>
+				<strong id="tenantMessage"></strong>
+				<label id="branchPickerLabel">Рабочий филиал<select id="branchPicker"></select></label>
+				<button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
+				<details id="notificationCenter">
+					<summary aria-label="Уведомления">🔔 <span id="notificationCount" class="count-badge" hidden></span></summary>
+					<section class="card notification-panel" aria-label="Центр уведомлений">
+						<button id="readNotifications" class="secondary" type="button">Прочитать все</button>
+						<p id="notificationStatus" role="status"></p>
+						<ul id="notificationItems"></ul>
+						<button id="moreNotifications" class="secondary" type="button" hidden>Загрузить ещё</button>
+					</section>
+				</details>
+				<span id="account"></span>
+				<button id="logout" class="secondary" type="button">Выйти из аккаунта</button>
+			</div>
 		</header>
 		<main>
 			<div id="status" class="toast" role="status" aria-live="polite" hidden=""></div>
 			<!-- Авторизация и регистрация. Доступ подтверждает администратор. -->
+			<section id="workspaceLanding" class="card narrow" hidden>
+				<img id="workspaceLogo" alt="" width="64" height="64" referrerpolicy="no-referrer" hidden>
+				<span id="workspaceFallback" aria-hidden="true" hidden>☕</span>
+				<h1 id="workspaceTitle"></h1>
+				<div id="workspaceActions" hidden>
+					<a id="workspaceLogin">Войти</a>
+					<a id="workspaceRegister">Зарегистрироваться</a>
+				</div>
+			</section>
 			<section id="sessionStatus" class="card narrow" aria-live="polite">
 				<p id="sessionMessage">Восстанавливаем сессию…</p>
 				<button id="retrySession" type="button" class="secondary">Проверить связь</button>
@@ -46,6 +70,14 @@
 				</form>
 				<button id="showRegister" type="button" class="secondary">Создать аккаунт</button>
 				<form id="registerForm" hidden="">
+					<div id="workspaceFields" hidden>
+						<label>Фамилия<input id="registerSurname" maxlength="60" autocomplete="family-name"></label>
+						<label>Имя<input id="registerGivenName" maxlength="60" autocomplete="given-name"></label>
+						<label>Отчество<input id="registerPatronymic" maxlength="60" autocomplete="additional-name"></label>
+						<label>Пол<select id="registerGender"><option value="">Выберите</option><option value="м">М</option><option value="ж">Ж</option></select></label>
+						<label>Телефон<input id="registerPhone" type="tel" placeholder="+996" autocomplete="tel"></label>
+						<label>Филиал<select id="registerBranch"></select></label>
+					</div>
 					<label>
 						Имя и фамилия
 						<input
@@ -71,6 +103,7 @@
 						/>
 					</label>
 					<label>Приглашение филиала<input id="registerInvite" required autocomplete="off"></label>
+					<label id="confirmRegisterLabel" hidden>Подтверждение пароля<input id="confirmRegister" type="password" autocomplete="new-password"></label>
 					<button id="registerSubmit">Отправить заявку</button>
 					<button type="button" id="showLogin" class="secondary">
 						Вернуться ко входу
@@ -78,16 +111,20 @@
 				</form>
 				<p class="hint">После регистрации администратор подтвердит доступ.</p>
 			</section>
+			<section id="workspacePending" class="card narrow" hidden>
+				<h2>Заявки на доступ</h2>
+				<ul id="workspaceApplicationList"></ul>
+				<button id="returnFromApplications" class="secondary" type="button" hidden>В рабочий кабинет</button>
+			</section>
 			<!-- Рабочая область: выбор периода, главная и панель администратора. -->
-			<section id="tenantControls" class="card" hidden>
- <strong id="tenantMessage"></strong>
- <label id="branchPickerLabel">Рабочий филиал<select id="branchPicker"></select></label>
- <button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
- <button id="leaveSupport" class="secondary" type="button" hidden>Выйти из режима поддержки</button>
- <details><summary>Присоединиться к филиалу</summary><form id="tenantJoin"><label>Приглашение<input id="joinCode" required></label><button>Отправить заявку</button></form></details>
- <button id="tenantLogout" type="button" class="secondary">Выйти из аккаунта</button>
+ <section id="supportBanner" class="card support-banner" hidden>
+	<span id="supportContext" role="status"></span>
+	<button id="leaveSupport" class="secondary" type="button">Выйти из режима поддержки</button>
  </section>
- <p id="supportBanner" class="card support-banner" role="status" hidden></p>
+ <section id="directJoin" class="card narrow" hidden>
+	<p>Вы открыли приглашение в филиал.</p>
+	<button id="submitDirectJoin" type="button">Отправить заявку</button>
+ </section>
  <section id="managementView" class="card" aria-labelledby="managementTitle" hidden></section>
  <div id="app" hidden="">
 				<div class="hero">
@@ -96,7 +133,6 @@
 						<h1>Внутренний портал</h1>
 						<p>Вся полезная информация в одном месте.</p>
 					</div>
-					<button id="logout" class="secondary">Выйти</button>
 				</div>
 
 				<div class="toolbar main-tabs">
@@ -108,6 +144,10 @@
 					</button>
 				</div>
 				<div id="dashboard">
+					<details id="ownContactCard" class="card">
+						<summary>Мои контактные данные</summary>
+						<div id="ownContactDetails"></div>
+					</details>
 					<!-- Пожелания сотрудников на выбранный период. -->
 					<section id="availability" class="card availability-card" hidden="">
 						<details class="availability-details">
@@ -249,6 +289,9 @@
 							<div id="registrationRequests"></div>
  <details><summary>Доступ сотрудников филиала</summary>
  <form id="revokeStaff"><label>Сотрудник<select id="staffMembership"></select></label><button type="submit" class="secondary">Отозвать доступ</button></form>
+ <button id="branchRegistrationLink" type="button" class="secondary" hidden>Скопировать ссылку регистрации</button>
+ <form id="employeeSearch"><label>Поиск по ФИО, телефону или email<input id="employeePhrase" type="search" maxlength="120"></label><button type="submit" class="secondary">Найти</button></form>
+ <div id="employeeDirectory"></div>
  </details>
 						</div>
 					</details>
@@ -950,13 +993,8 @@
 					<strong>{{name}}</strong>
 					<p>{{email}}</p>
 				</div>
-				<label>
-					Роль
-					<select data-role="{{roleUserId}}">
-						<option value="staff">Официант</option>
-					</select>
-				</label>
 				<button data-approve="{{approveUserId}}">Одобрить</button>
+				<button data-reject="{{approveUserId}}" class="secondary">Отклонить</button>
 			</div>
 		</script>
 		<!-- tpl-load-registration-requests-p: load-registration-requests; поля: нет. -->
@@ -1263,6 +1301,7 @@
 		<script src="config.js"></script>
 		<script src="tenant.js"></script>
 		<script src="routes.js"></script>
+		<script src="notifications.js"></script>
 		<script src="script.js"></script>
 	</body>
 </html>

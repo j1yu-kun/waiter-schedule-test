@@ -723,9 +723,12 @@ let authRetryDelay = 2000, authFailures = 0, activeBishkekDate;
 
 function displayLogin(message) {
 	$('#tenantControls').hidden = true;
+	$('#directJoin').hidden = true;
+	$('#workspacePending').hidden = true;
 	$('#sessionStatus').hidden = true;
 	$('#app').hidden = true;
 	$('#login').hidden = false;
+	void renderPublicRoute();
 	$('#password').value = '';
 	const savedNotice = sessionStorage.getItem('portal:auth-notice');
 	sessionStorage.removeItem('portal:auth-notice');
@@ -734,10 +737,12 @@ function displayLogin(message) {
 
 function stopSession(message) {
 	activeBranch=tenantUser=tenantRole=''; supportReady=false;
+	resolvedWorkspaceSlug = '';
 	tenantData = null;
 	$('#managementView').hidden = true;
 	$('#managementView').replaceChildren();
 	sessionEpoch++;
+	resetNotifications();
 	periodRequest++;
 	homeDailyStale = true;
 	clearTimeout(authTimer);
@@ -860,7 +865,7 @@ function startPortalSync() {
 	if (!portalChannel && typeof db.channel === 'function') {
 		const channel = db.channel('portal-revisions:'+activeBranch);
 		portalChannel = channel;
-		channel.on('postgres_changes', {
+		if (activeBranch) channel.on('postgres_changes', {
 			event: 'UPDATE', schema: 'public', table: 'branch_revisions', filter:'branch_id=eq.'+activeBranch,
 		}, ({ new: row }) => {
 			if (channel !== portalChannel || !portalTopics.includes(row.topic)) return;
@@ -870,6 +875,13 @@ function startPortalSync() {
 			pendingTopics.add(row.topic);
 			if (row.topic === 'catalog') scheduleAuthCheck();
 			else queuePortalSync();
+		});
+		channel.on('postgres_changes', {
+			event: '*', schema: 'public', table: 'portal_notifications', filter: 'recipient=eq.' + tenantUser,
+		}, () => {
+			if (channel !== portalChannel) return;
+			if (!me) scheduleAuthCheck();
+			queueNotificationRefresh();
 		}).subscribe((status) => {
 			if (channel === portalChannel && status === 'SUBSCRIBED') scheduleAuthCheck();
 		});
@@ -892,13 +904,31 @@ async function reconcileSession() {
 			return;
 		}
 		const { user } = result.data.session;
+		const moderatorInvite = routeInvite('moderator-invite') || user.user_metadata?.moderator_invite;
+		if (moderatorInvite && !checkedModeratorInvites.has(user.id + ':' + moderatorInvite)) {
+			const result = await db.rpc('accept_moderator_invite', { token: moderatorInvite });
+			if (epoch !== sessionEpoch) return;
+			checkedModeratorInvites.add(user.id + ':' + moderatorInvite);
+			if (result.error) notice('Приглашение: ' + result.error.message);
+			else if (result.data !== null) {
+				const hash = result.data ? workspaceHash(result.data, 'moderator') : '#/organization';
+				if (me || tenantData) {
+					location.hash = hash;
+					return;
+				}
+				history.replaceState(null, '', location.pathname + location.search + hash);
+			}
+		}
 		const invitation = adminInviteFromRoute() || user.user_metadata?.admin_invite;
 		if (invitation && !checkedAdminInvites.has(user.id + ':' + invitation)) {
 			const result = await db.rpc('accept_branch_admin_invite', { token: invitation });
 			if (epoch !== sessionEpoch) return;
 			checkedAdminInvites.add(user.id + ':' + invitation);
 			if (result.error) notice('Приглашение: ' + result.error.message);
-			else if (result.data) localStorage.setItem(prefKey(user.id), result.data);
+			else if (result.data) {
+				if (tenantData && activeBranch !== result.data && switchBranch(user.id, result.data)) return;
+				localStorage.setItem(prefKey(user.id), result.data);
+			}
 			if (adminInviteFromRoute()) history.replaceState(null, '', location.pathname + location.search + '#/home');
 		}
 		const role = await resolveTenant(user, epoch);
@@ -1037,52 +1067,100 @@ function run(fn) {
 	};
 }
 const checkedAdminInvites = new Set();
+const checkedModeratorInvites = new Set();
 function routeInvite(kind) {
 	const [action, token, extra] = portalRoute().split('/');
 	return action === kind && !extra && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(token || '')
 		? token : '';
 }
 function adminInviteFromRoute() { return routeInvite('invite'); }
-$('#showRegister').onclick = () => {
-	const isAdminInvite = Boolean(adminInviteFromRoute());
-	const hasLink = isAdminInvite || Boolean(routeInvite('join'));
+async function openRegistrationForm(slug = '') {
+	const isAdminInvite = Boolean(adminInviteFromRoute() || routeInvite('moderator-invite'));
+	const hasLink = slug || isAdminInvite || Boolean(routeInvite('join'));
 	$('#registerInvite').required = !hasLink;
-	$('#registerInvite').closest('label').hidden = hasLink;
+	$('#registerInvite').closest('label').hidden = !!hasLink;
+	$('#registerName').required = !slug;
+	$('#registerName').closest('label').hidden = !!slug;
+	$('#workspaceFields').hidden = !slug;
+	$('#confirmRegisterLabel').hidden = !slug || !!tenantUser;
+	$('#confirmRegister').required = !!slug && !tenantUser;
+	for (const id of ['registerSurname', 'registerGivenName', 'registerGender', 'registerBranch']) {
+		$('#' + id).required = !!slug;
+	}
+	for (const id of ['registerEmail', 'registerPassword']) {
+		$('#' + id).required = !tenantUser;
+		$('#' + id).closest('label').hidden = !!tenantUser;
+	}
 	$('#registerSubmit').textContent = isAdminInvite ? 'Создать аккаунт' : 'Отправить заявку';
+	$('#showLogin').textContent = tenantUser ? 'Вернуться в портал' : 'Вернуться ко входу';
 	$('#loginForm').hidden = true;
 	$('#showRegister').hidden = true;
 	$('#registerForm').hidden = false;
-};
-$('#showLogin').onclick = () => {
+	$('#registerSubmit').disabled = !!slug;
+	if (slug) {
+		const visit = routeVisit;
+		const branches = check(await db.rpc('workspace_registration_branches', { requested_slug: slug }));
+		if (visit !== routeVisit) return;
+		optionList($('#registerBranch'), branches, branches.length ? 'Выберите филиал' : 'Регистрация закрыта');
+		$('#registerSubmit').disabled = !branches.length;
+	}
+}
+function showLoginForm() {
 	$('#registerForm').hidden = true;
 	$('#loginForm').hidden = false;
 	$('#showRegister').hidden = false;
+}
+$('#showRegister').onclick = run(() => {
+	const { slug } = decodePortalRoute();
+	if (slug) navigatePortal('register');
+	else return openRegistrationForm();
+});
+$('#showLogin').onclick = () => {
+	if (tenantUser && decodePortalRoute().slug) navigatePortal(me ? 'home' : '');
+	else if (decodePortalRoute().slug) navigatePortal('login');
+	else showLoginForm();
 };
+$('#returnFromApplications').onclick = () => navigatePortal('home');
 $('#registerForm').onsubmit = run(async (e) => {
 	e.preventDefault();
-	let name = $('#registerName').value.trim();
-	if (name.length < 2) throw Error('Введите имя и фамилию.');
+	const { slug } = decodePortalRoute();
+	const name = $('#registerName').value.trim();
+	if (!slug && name.length < 2) throw Error('Введите имя и фамилию.');
 	const password = $('#registerPassword').value;
+	const workspaceApplication = slug ? {
+		slug, branch_id: $('#registerBranch').value,
+		surname: $('#registerSurname').value.trim(), given_name: $('#registerGivenName').value.trim(),
+		patronymic: $('#registerPatronymic').value.trim(), gender: $('#registerGender').value,
+		phone: $('#registerPhone').value.trim(),
+	} : null;
+	if (workspaceApplication && tenantUser) {
+		check(await db.rpc('apply_to_workspace', { payload: workspaceApplication }));
+		navigatePortal('');
+		return;
+	}
+	if (slug && password !== $('#confirmRegister').value) throw Error('Пароли не совпадают.');
 	$('#registerPassword').value = '';
+	$('#confirmRegister').value = '';
 	const adminInvite = adminInviteFromRoute();
+	const moderatorInvite = routeInvite('moderator-invite');
 	let result = await db.auth.signUp({
 		email: $('#registerEmail').value.trim(),
 		password,
 		options: {
-			data: {
-				...(adminInvite ? { admin_invite: adminInvite } : { branch_invite: routeInvite('join') || $('#registerInvite').value.trim() }),
+			data: workspaceApplication ? { workspace_application: workspaceApplication } : {
+				...(moderatorInvite ? { moderator_invite: moderatorInvite } :
+					adminInvite ? { admin_invite: adminInvite } : { branch_invite: routeInvite('join') || $('#registerInvite').value.trim() }),
 				name,
 			},
 		},
 	});
 	check(result);
 	if (result.data.session) await db.auth.signOut({ scope: 'local' });
-	$('#registerForm').hidden = true;
-	$('#loginForm').hidden = false;
-	$('#showRegister').hidden = false;
+	if (slug) navigatePortal('login');
+	else showLoginForm();
 	notice(
-		adminInvite ? 'Подтвердите почту по ссылке из письма и войдите в аккаунт.' :
-		'Заявка отправлена. Если требуется подтверждение почты, проверьте письмо. После этого дождитесь одобрения администратора.',
+		adminInvite || moderatorInvite ? 'Подтвердите почту по ссылке из письма и войдите в аккаунт.' :
+		'Проверьте письмо для подтверждения почты. Если аккаунт уже существует, войдите и откройте ссылку регистрации снова.',
 	);
 });
 /* Заявки регистрации и действия администратора по выдаче доступа. */
@@ -1103,7 +1181,6 @@ async function loadRegistrationRequests() {
 					renderTemplate('tpl-load-registration-requests-div', {
 						name: esc(x.name),
 						email: esc(x.email),
-						roleUserId: x.user_id,
 						approveUserId: x.user_id,
 					}),
 				)
@@ -1112,21 +1189,13 @@ async function loadRegistrationRequests() {
 	el.querySelectorAll('[data-approve]').forEach(
 		(b) =>
 			(b.onclick = run(async () => {
-				let role = el.querySelector(`[data-role="${b.dataset.approve}"]`).value;
-				if (
-					!confirm(
-						role === 'admin'
-							? 'Выдать этому пользователю полные права администратора?'
-							: 'Одобрить заявку официанта?',
-					)
-				)
-					return;
+				if (!confirm('Одобрить заявку официанта?')) return;
 				b.disabled = true;
 				try {
 					check(
 						await db.rpc('approve_registration', {
 							p_user: b.dataset.approve,
-							p_role: role,
+							p_role: 'staff',
 						}),
 					);
 					await loadRegistrationRequests();
@@ -1137,6 +1206,18 @@ async function loadRegistrationRequests() {
 				}
 			})),
 	);
+	el.querySelectorAll('[data-reject]').forEach(button => {
+		button.onclick = run(async () => {
+			if (!confirm('Отклонить заявку?')) return;
+			button.disabled = true;
+			try {
+				check(await db.rpc('reject_registration', { p_user: button.dataset.reject }));
+				await loadRegistrationRequests();
+			} finally {
+				button.disabled = false;
+			}
+		});
+	});
 }
 $('#revokeStaff').onsubmit = run(async event=>{
  event.preventDefault();
@@ -1144,6 +1225,7 @@ $('#revokeStaff').onsubmit = run(async event=>{
  if(!uid || !confirm('Отозвать доступ сотрудника к этому филиалу?'))return;
  check(await db.rpc('revoke_staff',{uid}));
  await refresh({preserveEditor:true});
+ document.dispatchEvent(new Event('portal:view-employees'));
  notice('Доступ сотрудника к филиалу отозван.');
 });
 $('#issueInvite').onclick = run(async () => {
@@ -1157,8 +1239,12 @@ $('#issueInvite').onclick = run(async () => {
 	$('#issuedInvite').replaceChildren(input);
 	input.select();
 });
-$('#tenantLogout').onclick = () => $('#logout').click();
 $('#refreshRequests').onclick = run(loadRegistrationRequests);
+$('#ownContactCard').addEventListener('toggle', run(async () => {
+	if (!$('#ownContactCard').open) return;
+	await import('./views/employees.js');
+	await window.loadOwnContact();
+}));
 $('#loginForm').onsubmit = run(async (e) => {
 	e.preventDefault();
 	const password = $('#password').value;
@@ -2078,4 +2164,5 @@ adminTabs.forEach((button) => {
   }));
 })();
 
+bindNotifications();
 init().catch((e) => notice('Ошибка: ' + e.message));

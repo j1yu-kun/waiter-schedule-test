@@ -15,13 +15,15 @@ body {
 }
 /* 02. Шапка и фирменный блок */
 header {
-	height: 70px;
+	min-height: 70px;
 	background: #fff;
 	border-bottom: 1px solid #e5ebe3;
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding: 0 max(5%, calc((100% - 1100px) / 2));
+	flex-wrap: wrap;
+	gap: 10px;
+	padding: 8px max(5%, calc((100% - 1100px) / 2));
 }
 .brand {
 	display: flex;
@@ -1028,8 +1030,8 @@ body:has(dialog[open]) {
 		font-size: 30px;
 	}
 	header {
-		height: 60px;
-		padding: 0 14px;
+		min-height: 60px;
+		padding: 8px 14px;
 		gap: 12px;
 	}
 	.brand {
@@ -1190,9 +1192,27 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 	color: #684521;
 	font-weight: 700;
 }
-#tenantControls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+#tenantControls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; max-width: 100%; }
+#tenantMessage { overflow-wrap: anywhere; }
 #tenantControls label { max-width: 24rem; }
 #tenantControls [hidden], #tenantControls[hidden] { display: none; }
+#notificationCenter { position: relative; }
+#notificationCenter summary { cursor: pointer; padding: 8px; }
+.notification-panel {
+	position: absolute;
+	inset-inline-end: 0;
+	z-index: 5;
+	width: min(23rem, calc(100vw - 28px));
+	max-height: 70vh;
+	overflow: auto;
+}
+.notification-panel ul { padding: 0; list-style: none; }
+.notification-panel li { padding: 10px 0; border-bottom: 1px solid #e5ebe3; }
+.notification-panel li p { margin: 6px 0; }
+@media (max-width: 700px) {
+	#notificationCenter { position: static; }
+	.notification-panel { inset-inline-end: 14px; }
+}
 .management-card, .management-detail {
 	border: 1px solid #cad8cd;
 	border-radius: 12px;
