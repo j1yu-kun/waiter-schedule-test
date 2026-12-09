@@ -441,6 +441,17 @@
 						</div>
 					</div>
 					<div id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" hidden="">
+						<section id="configuredTasks" class="card" hidden>
+							<div class="row" aria-label="Разделы задач">
+								<button type="button" class="secondary" data-task-section="today">Сегодня</button>
+								<button type="button" class="secondary" data-task-section="calendar">Календарь задач</button>
+								<button type="button" class="secondary" data-task-section="templates">Шаблоны задач</button>
+								<button type="button" class="secondary" data-task-section="rules">Правила распределения</button>
+								<button type="button" class="secondary" data-task-section="history">История назначений</button>
+							</div>
+							<p data-task-status role="status"></p>
+							<div data-task-content></div>
+						</section>
 						<details class="accordion card" id="catalogAccordion">
 							<summary>Справочник задач</summary>
 							<div class="accordion-body">
@@ -1108,6 +1119,7 @@
 				<input type="checkbox" data-task="{{taskId}}" {{checked}} {{disabled}} />
 				<span class="task-text">
 					<span>{{title}}</span>
+					{{description}}
 					{{employee}}
 				</span>
 			</label>
@@ -1287,6 +1299,7 @@
 				<div class="task-text">
 					<strong>{{title}}</strong>
 					<small>{{name}}</small>
+					{{description}}
 				</div>
 			</div>
 		</script>

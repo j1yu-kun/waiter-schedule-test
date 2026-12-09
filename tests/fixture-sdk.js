@@ -36,6 +36,17 @@ window.supabase = {
     const pastPeriod = { id: 90, name: 'Предыдущий период', start_date: '2020-01-01', end_date: '2020-01-02', requests_open: false };
     const version = { id: 42, period_id: 91, created_at: today };
     const crew = [{ user_id: 'staff', version_id: 42, day: today, shift: 'д' }];
+    const configuredTasks = window.fixtureConfiguredTasks ? [{
+      id: 101, version_id: version.id, day: today, shift: 'type:s-night', user_id: 'staff',
+      title: 'Закрыть зал', description: 'Проверьте двери и запишите остатки.', done: false,
+    }] : [];
+    if (configuredTasks.length) {
+      version.service_snapshot = {
+        shifts: [{ id: 's-night', name: 'Ночная', label: 'НЧ', active: true, intervals: [] }],
+        intervals: [], spaces: [], zones: [], schemes: [],
+      };
+      crew[0].shift = 's-night';
+    }
     const notifications = window.fixtureNotifications ? [{
       id: 1, title: 'Опубликован график', body: 'Проверьте смены.', created_at: new Date().toISOString(),
       read_at: null, destination: 'home', organization_id: org.id, branch_id: branch.id,
@@ -73,7 +84,14 @@ window.supabase = {
           branches: [branch, ...seeded ? [other] : [], ...custom.branch ? [custom.branch] : []].map(item => ({ ...item, role })),
         });
         if (name==='tenant_modules') return respond(name, ['schedule','tasks','zones']);
+        if (name==='complete_task' && configuredTasks.length) {
+          const task = configuredTasks.find(item => item.id === args.p_id && item.user_id === user?.id);
+          if (!task || args.p_done !== true) return { data: null, error: new Error('Задача недоступна') };
+          task.done = true;
+          return respond(name, null);
+        }
         if (name==='branch_operations') return respond(name, stored(operationsKey(), { revision: null, operations: null }));
+        if (name==='manager_task_assignments' || name==='manager_zone_assignments') return respond(name, []);
         if (name==='save_branch_operations') {
           const previous = stored(operationsKey(), { revision: null });
           if (previous.revision !== args.expected_revision) return { error: { code: '40001' } };
@@ -173,8 +191,8 @@ window.supabase = {
           schedule_versions: newBranch ? (publication.published ? [publication.published] : []) :
             window.fixtureShifts === 'unpublished' ? [] : [version],
           assignments: newBranch ? publication.assignments ?? [] : window.fixtureShifts === 'empty' ? [] : crew,
-          schedule_drafts: [], availability: [], task_items: [], task_templates: [],
-          zone_assignments: publication.zones ?? [], zone_definitions: [],
+          schedule_drafts: [], availability: [], task_items: configuredTasks, task_templates: [],
+          zone_assignments: publication.zones ?? [], zone_definitions: [], zone_assignment_history: [],
         }[table];
         if (!rows) throw new Error('Missing offline fixture for ' + table);
         let selection = window.branchDatabaseRows

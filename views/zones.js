@@ -309,9 +309,24 @@
 					.select('user_id,shift,zone_code,zone_definitions(title,tables_label)')
 					.eq('version_id', version)
 					.eq('day', date),
+				db.rpc('manager_zone_assignments', { p_version: version, p_day: date }),
 			]);
 			const roster = check(responses[0]),
 				zones = check(responses[1]);
+			const sources = new Map((check(responses[2]) || []).map(row => [row.user_id + '/' + row.shift, row.source]));
+			const sourceLabel = (user, interval) => assignmentSourceLabel(sources.get(user + '/' + interval));
+			const releaseZone = async (assignment, control) => {
+				control.disabled = true;
+				try {
+					check(await db.rpc('release_zone_assignment', {
+						p_version: version, p_day: date, p_shift: assignment.shift,
+						p_member: assignment.user_id, p_expected_zone: assignment.zone_code,
+					}));
+					document.dispatchEvent(new Event('portal:zones-changed'));
+				} catch (error) {
+					if (token === request) message.textContent = error.message;
+				} finally { control.disabled = false; }
+			};
 			const current = check(
 				await db
 					.from('schedule_versions')
@@ -327,6 +342,39 @@
 			}
 			const configuration = latest[0]?.service_snapshot;
 			const customZones = configuration?.schemes?.length || configuration?.zones?.length;
+			const appendHistory = () => {
+				const details = document.createElement('details');
+				const heading = document.createElement('summary');
+				heading.textContent = 'История назначений зон';
+				const list = document.createElement('ul');
+				details.append(heading, list);
+				details.ontoggle = async () => {
+					if (!details.open || list.childElementCount || token !== request || me?.role !== 'admin') return;
+					try {
+						const entries = check(await db.from('zone_assignment_history')
+							.select('member,actor_id,previous_zone,zone,previous_source,source,occurred_at')
+							.eq('version_id', version).eq('day', date).order('id', { ascending: false }).limit(100));
+						if (token !== request) return;
+						for (const change of entries) {
+							const item = document.createElement('li');
+							item.textContent = [new Date(change.occurred_at).toLocaleString('ru', { timeZone: 'Asia/Bishkek' }),
+								name(change.member), change.actor_id ? name(change.actor_id) : '',
+								[assignmentSourceLabel(change.previous_source), assignmentSourceLabel(change.source)]
+									.filter(Boolean).join(' → '), [change.previous_zone, change.zone].filter(Boolean).join(' → ')]
+								.filter(Boolean).join(' · ');
+							list.append(item);
+						}
+						if (!entries.length) {
+							const item = document.createElement('li');
+							item.textContent = 'Изменений пока нет.';
+							list.append(item);
+						}
+					} catch (error) {
+						if (token === request) message.textContent = error.message;
+					}
+				};
+				content.append(details);
+			};
 			$('#zoneSwapAccordion').hidden = Boolean(customZones);
 			if (configuration) {
 				for (const interval of configuration.intervals) {
@@ -382,9 +430,24 @@
 								zoneText(zones, member.user_id, interval.id)));
 							line.append(label);
 						}
+						const source = sourceLabel(member.user_id, interval.id);
+						if (source) {
+							const badge = document.createElement('small');
+							badge.textContent = source;
+							line.append(badge);
+						}
+						if (assignment && sources.get(member.user_id + '/' + interval.id) === 'manual' && date >= bishkekToday()) {
+							const release = document.createElement('button');
+							release.type = 'button';
+							release.className = 'secondary';
+							release.textContent = 'Вернуть автоназначение';
+							release.onclick = () => releaseZone(assignment, release);
+							line.append(release);
+						}
 						content.append(line);
 					}
 				}
+				appendHistory();
 				message.textContent = roster.length ? p.name : 'На эту дату смен нет.';
 				return;
 			}
@@ -403,8 +466,9 @@
 						title,
 						people: people
 							.map((p) => {
-								const morning = zoneText(zones, p.user_id, 'morning'),
-									evening = zoneText(zones, p.user_id, 'evening');
+								const withSource = interval => [zoneText(zones, p.user_id, interval),
+									sourceLabel(p.user_id, interval)].filter(Boolean).join(' · ');
+								const morning = withSource('morning'), evening = withSource('evening');
 								const full = ['д', 'у/в'].includes(code);
 								const zone =
 									full && morning !== evening
@@ -423,6 +487,17 @@
 					});
 				})
 				.join('');
+			if (date >= bishkekToday()) for (const assignment of zones) {
+				if (sources.get(assignment.user_id + '/' + assignment.shift) !== 'manual') continue;
+				const release = document.createElement('button');
+				release.type = 'button';
+				release.className = 'secondary';
+				release.textContent = 'Вернуть автоназначение · ' + name(assignment.user_id) + ' · ' +
+					(assignment.shift === 'morning' ? 'Утро' : 'Вечер');
+				release.onclick = () => releaseZone(assignment, release);
+				content.append(release);
+			}
+			appendHistory();
 			message.textContent = roster.length
 				? `${p.name} · ${roster.length} сотрудников${!zones.length ? ' · Сохранённых назначений зон нет.' : ''}`
 				: 'На эту дату смен нет.';

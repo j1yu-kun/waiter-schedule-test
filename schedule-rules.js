@@ -7,7 +7,7 @@ const branchScheduling = (() => {
 		{ id: 'д', label: 'Д', name: 'Дневная смена', start: '11:00', end: '21:00', color: '#ffe1ca', active: true, intervals: ['morning', 'evening'], wish: 'day', maxPerDay: 1 },
 		{ id: 'у/в', label: 'У/В', name: 'Открытие–закрытие', start: '', end: '', color: '#d9ecda', active: true, intervals: ['morning', 'evening'], wish: 'both' },
 	];
-	const defaults = { maxDays: 5, maxConsecutive: 60, daysOff: 0, wishes: 'required', balance: true, overlap: true, transitions: [] };
+	const defaults = { maxDays: 5, daysOff: 0, wishes: 'required', balance: true, overlap: true, transitions: [] };
 	const legacyIntervals = [
 		{ id: 'morning', name: 'Утро', minimum: 4, target: 4 },
 		{ id: 'evening', name: 'Вечер', minimum: 4, target: 4 },
@@ -77,11 +77,6 @@ const branchScheduling = (() => {
 		if (rules.daysOff && personal.filter(row => dates.includes(row.day)).length >= dates.length - rules.daysOff) {
 			return 'Останется слишком мало выходных за период';
 		}
-		let streak = 1;
-		for (const direction of [-1, 1]) {
-			for (let offset = direction; index.has(addDay(candidate.day, offset)); offset += direction) streak++;
-		}
-		if (streak > rules.maxConsecutive) return 'Слишком много рабочих дней подряд';
 		if (hasTransition(candidate, index, input, 'required')) return 'Обязательное ограничение последовательности смен';
 		const prior = operations.shifts.find(shift => shift.id === index.get(addDay(candidate.day, -1)));
 		const next = operations.shifts.find(shift => shift.id === index.get(addDay(candidate.day, 1)));

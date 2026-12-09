@@ -76,6 +76,31 @@ test('recovery page requires a recovery link', async ({ page }) => {
   await expect(page.locator('#form')).toBeHidden();
 });
 
+test('staff completes a configured night task on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.addInitScript(() => { window.fixtureSeeded = window.fixtureConfiguredTasks = true; });
+  await page.goto('/#/home');
+  await page.locator('#email').fill('codex-waiter@example.com');
+  await page.locator('#password').fill('offline-fixture');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  await page.locator('#branchPicker').selectOption('test-branch');
+  const tasks = page.locator('#tasksCard');
+  await tasks.getByText('Ночная', { exact: true }).click();
+  await expect(tasks.getByText('Проверьте двери и запишите остатки.')).toBeVisible();
+  await expect(page.locator('#adminTab')).toBeHidden();
+  await expect(tasks.getByText(/^(Авто|Вручную|Не определено)$/)).toHaveCount(0);
+  expect(await page.evaluate(() => window.fixtureRequests.some(name => name.startsWith('manager_')))).toBe(false);
+  if (process.env.STAFFING_SCREENSHOTS) {
+    await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'staff-task-390.png') });
+  }
+  await tasks.getByRole('checkbox', { name: /Закрыть зал/ }).click();
+  const completed = tasks.locator('[data-disclosure="mine-type:s-night-done"]');
+  await expect(completed).toContainText('Закрыть зал');
+  const checkbox = completed.locator('input[data-task="101"]');
+  await expect(checkbox).toBeChecked();
+  await expect(checkbox).toBeDisabled();
+});
+
 test('organization landing and public registration use the slug scope', async ({ page }) => {
   await page.goto('/#/bublik/');
   await expect(page.getByRole('heading', { name: 'Бублик' })).toBeVisible();
@@ -369,15 +394,30 @@ test('a platform admin configures a new branch, publishes a night shift and open
   await shifts.getByLabel('Начало смены').fill('22:15');
   await shifts.getByLabel('Окончание смены').fill('03:10');
   await shifts.getByLabel('Поздняя посадка').check();
-  await card.getByLabel('Подряд рабочих дней, максимум').fill('3');
+  await expect(card.getByLabel('Подряд рабочих дней, максимум')).toHaveCount(0);
   await card.getByLabel('Пожелания сотрудников').selectOption('preferred');
   const spaces = await add('Пространства обслуживания');
   await spaces.getByLabel('Название пространства').fill('Антресоль');
   await spaces.getByLabel('Столы и участки через запятую').fill('Окно, Стойка');
-  const zones = await add('Зоны обслуживания');
-  await zones.getByLabel('Название зоны').fill('У окна');
-  await zones.getByLabel('Пространство зоны').selectOption({ label: 'Антресоль' });
-  await zones.getByLabel('Участки зоны через запятую').fill('Окно');
+  const database = Boolean(process.env.WAITER_OPERATIONS_DB_CONTAINER);
+  if (database) {
+    await card.getByText('Использовать существующую зону', { exact: true }).click();
+    await card.getByRole('button', { name: 'Загрузить каталог зон филиала' }).click();
+    await card.getByLabel('Пространство для У окна').selectOption({ label: 'Антресоль' });
+    if (process.env.STAFFING_SCREENSHOTS) {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await card.locator('details').filter({
+        has: page.locator('summary').getByText('Использовать существующую зону', { exact: true }),
+      }).screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'zone-import-390.png') });
+    }
+    await card.getByRole('button', { name: 'Использовать У окна' }).click();
+  } else {
+    const zones = await add('Зоны обслуживания');
+    await zones.getByLabel('Название зоны').fill('У окна');
+    await zones.getByLabel('Пространство зоны').selectOption({ label: 'Антресоль' });
+    await zones.getByLabel('Участки зоны через запятую').fill('Окно');
+  }
+  const zones = section('Зоны обслуживания');
   await add('Зоны обслуживания');
   await zones.getByLabel('Название зоны').last().fill('У стойки');
   await zones.getByLabel('Пространство зоны').last().selectOption({ label: 'Антресоль' });
@@ -398,21 +438,97 @@ test('a platform admin configures a new branch, publishes a night shift and open
       await card.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'branch-operations-' + width + '.png') });
     }
   }
+  const tasks = page.locator('#configuredTasks');
+  if (database) {
+    await page.locator('#tab-tasks').click();
+    await tasks.getByRole('button', { name: 'Шаблоны задач' }).click();
+    await tasks.getByRole('button', { name: 'Создать шаблон' }).click();
+    await tasks.getByLabel('Название', { exact: true }).fill('Закрытие антресоли');
+    await tasks.getByLabel('Описание', { exact: true }).fill('Проверьте столы и стойку.');
+    await tasks.getByLabel('Ночная', { exact: false }).check();
+    await expect(tasks.getByLabel('Исполнителей', { exact: true })).toHaveCount(0);
+    const requirement = tasks.getByRole('combobox', { name: 'Исполнитель', exact: true });
+    await expect(requirement).toHaveValue('');
+    await requirement.selectOption({ label: 'Только женщины' });
+    await expect(tasks.getByLabel('Основание ограничения')).toHaveAttribute('required', '');
+    await requirement.selectOption({ label: 'Любой сотрудник' });
+    for (const width of [360, 390, 768, 1280, 1920]) {
+      await page.setViewportSize({ width, height: 1080 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (process.env.STAFFING_SCREENSHOTS) {
+        await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'task-template-' + width + '.png') });
+      }
+    }
+    await tasks.getByRole('button', { name: 'Сохранить шаблон' }).click();
+    await expect(tasks.getByRole('heading', { name: 'Закрытие антресоли' })).toBeVisible();
+    await tasks.getByRole('button', { name: 'Правила распределения' }).click();
+    await tasks.getByLabel('Минимум задач на сотрудника в день').fill('1');
+    await tasks.getByRole('button', { name: 'Сохранить правила' }).click();
+    await expect(tasks.getByRole('status')).toHaveText('Сохранено.');
+    if (process.env.STAFFING_SCREENSHOTS) {
+      await page.setViewportSize({ width: 390, height: 1080 });
+      await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'task-rules-390.png') });
+    }
+  }
   await page.locator('#tab-schedule').click();
   await page.locator('#generate').click();
   await expect(page.locator('#draftGrid')).toContainText('НЧ');
   page.on('dialog', dialog => dialog.accept());
   await page.locator('#publish').click();
   await expect(page.locator('#publicationStatus')).toContainText('График опубликован');
+  if (database) {
+    await page.locator('#tab-tasks').click();
+    await tasks.getByRole('button', { name: 'Сегодня', exact: true }).click();
+    await expect(tasks.getByRole('heading', { name: 'Закрытие антресоли' })).toHaveCount(1);
+    const scheduled = tasks.locator('article').filter({ has: page.getByRole('heading', { name: 'Закрытие антресоли' }) });
+    await expect(scheduled.getByText('Авто', { exact: true })).toBeVisible();
+    await scheduled.getByText('Изменить исполнителя', { exact: true }).click();
+    await scheduled.getByRole('button', { name: 'Сохранить назначение' }).click();
+    await expect(scheduled.getByText('Вручную', { exact: true })).toBeVisible();
+    await scheduled.getByText('Изменить исполнителя', { exact: true }).click();
+    await scheduled.getByRole('button', { name: 'Вернуть автоназначение' }).click();
+    await expect(scheduled.getByText('Авто', { exact: true })).toBeVisible();
+    await tasks.getByText('Разовая задача', { exact: true }).click();
+    const oneOff = tasks.locator('[data-one-off]');
+    await expect(oneOff.getByLabel('Исполнители')).toHaveAttribute('multiple', '');
+    await oneOff.getByLabel('Название').fill('Проверить вход');
+    await oneOff.getByLabel('Описание').fill('Убедитесь, что вход закрыт.');
+    await oneOff.getByLabel('Исполнители').selectOption({ label: 'Сотрудник филиала' });
+    if (process.env.STAFFING_SCREENSHOTS) {
+      await expect(page.locator('#status')).toBeHidden();
+      await oneOff.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'task-manual-390.png') });
+    }
+    await oneOff.getByRole('button', { name: 'Добавить задачу' }).click();
+    await expect(tasks.getByRole('heading', { name: 'Проверить вход' })).toBeVisible();
+    await expect(tasks.locator('article').filter({ hasText: 'Проверить вход' }).getByText('Вручную', { exact: true })).toBeVisible();
+    if (process.env.STAFFING_SCREENSHOTS) {
+      await page.setViewportSize({ width: 390, height: 1080 });
+      await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'tasks-today-390.png') });
+    }
+    await tasks.getByRole('button', { name: 'История назначений' }).click();
+    await expect(tasks.getByText('Проверить вход', { exact: true })).toBeVisible();
+    if (process.env.STAFFING_SCREENSHOTS) {
+      await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'task-history-390.png') });
+      await tasks.getByRole('button', { name: 'Календарь задач' }).click();
+      await expect(tasks.getByRole('heading', { name: 'Проверить вход' })).toBeVisible();
+      await tasks.screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'task-calendar-390.png') });
+    }
+  }
   await page.locator('#tab-zones').click();
   await expect(page.locator('#zoneDayRoster')).toContainText('Поздняя посадка');
   const zoneRoster = page.locator('#zoneDayRoster');
   const zone = zoneRoster.getByRole('combobox').first();
-  await expect(zone).toHaveValue(/z-/);
+  await expect(zone).toHaveValue(/z-|legacy_window/);
+  if (database) await expect(zoneRoster.getByText('Авто', { exact: true })).toBeVisible();
   await zone.selectOption({ label: 'У стойки · Стойка' });
   await zoneRoster.getByRole('button', { name: 'Назначить' }).click();
   await expect(zone).toHaveValue(await zone.getByRole('option', { name: 'У стойки · Стойка' }).getAttribute('value'));
   await expect(zoneRoster.getByRole('button', { name: 'Назначить' })).toBeDisabled();
+  if (database) {
+    await expect(zoneRoster.getByText('Вручную', { exact: true })).toBeVisible();
+    await zoneRoster.getByRole('button', { name: 'Вернуть автоназначение' }).click();
+    await expect(zoneRoster.getByText('Авто', { exact: true })).toBeVisible();
+  }
   if (process.env.STAFFING_SCREENSHOTS) {
     await expect(page.locator('#status')).toBeHidden();
     await page.locator('#zoneBrowser').screenshot({ path: path.join(process.env.STAFFING_SCREENSHOTS, 'branch-zones-calendar.png') });
@@ -483,4 +599,216 @@ test('restoration events reuse one Realtime subscription and logout removes it',
   await page.locator('#logout').click();
   await expect(page.locator('#login')).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem('fixture:unsubscriptions'))).toBe('1');
+});
+
+test('transitions a B4-style zone catalog through conflict, rotation and seasons', async ({ page }) => {
+  const container = process.env.WAITER_OPERATIONS_DB_CONTAINER;
+  test.skip(!container, 'Requires a disposable database');
+  test.setTimeout(180_000);
+  page.setDefaultTimeout(12_000);
+  const { connectBranchDatabase } = require('./branch-operations-db-fixture.js');
+  const fixture = await connectBranchDatabase(page, container, { transition: true });
+  await page.addInitScript(() => { window.fixtureOperations = window.fixtureSeeded = true; });
+  await page.goto('/#/platform');
+  await page.locator('#email').fill('platform@example.test');
+  await page.locator('#password').fill('offline-fixture');
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+  const management = page.locator('#managementView');
+  await management.getByText('Создать организацию', { exact: true }).click();
+  await management.getByLabel('Название', { exact: true }).fill('Приёмка ротации');
+  await management.getByLabel('Адрес организации').fill('zone-transition-acceptance');
+  await management.getByRole('button', { name: 'Создать', exact: true }).click();
+  await expect(management.getByRole('heading', { name: 'Приёмка ротации' })).toBeVisible();
+  await management.getByText('Добавить филиал', { exact: true }).click();
+  await management.getByLabel('Название филиала').fill('Синтетический филиал Б4');
+  await management.getByRole('button', { name: 'Добавить', exact: true }).click();
+  await management.getByRole('button', { name: 'Открыть в режиме поддержки' }).click();
+  await expect(page.locator('#supportBanner')).toBeVisible();
+  const legacy = await fixture.zones();
+  expect(legacy).toHaveLength(3);
+  const protectedRow = legacy.find(row => row.assignment_source === 'manual');
+  expect(protectedRow).toBeTruthy();
+  const omitted = 'Старая зона ' + protectedRow.logical_id.at(-1);
+
+  page.on('dialog', dialog => dialog.accept());
+  await page.locator('#adminTab').click();
+  await page.locator('#tab-settings').click();
+  const card = page.locator('#branchOperations');
+  const section = name => card.locator('details').filter({
+    has: page.locator('summary').getByText(name, { exact: true }),
+  }).first();
+  async function open(name) {
+    const group = section(name);
+    if (await group.getAttribute('open') === null) await group.locator('summary').first().click();
+    return group;
+  }
+  async function add(name) {
+    const group = await open(name);
+    await group.getByRole('button', { name: 'Добавить', exact: true }).click();
+    return group;
+  }
+  const save = async () => {
+    await card.getByRole('button', { name: 'Сохранить конфигурацию филиала' }).click();
+    await expect(card.getByRole('status')).toHaveText('Настройки филиала сохранены.');
+  };
+  const spaces = await add('Пространства обслуживания');
+  await spaces.getByLabel('Название пространства').fill('Зал');
+  await add('Пространства обслуживания');
+  await spaces.getByLabel('Название пространства').last().fill('Летник');
+  await spaces.getByLabel('Сезонное пространство').last().check();
+  await spaces.getByLabel('Участвует в автоматическом распределении').last().uncheck();
+  await card.getByText('Использовать существующую зону', { exact: true }).click();
+  await card.getByRole('button', { name: 'Загрузить каталог зон филиала' }).click();
+  await card.getByRole('button', { name: 'Использовать прежние интервалы и типы смен' }).click();
+  const intervals = await open('Рабочие интервалы');
+  await intervals.getByLabel('Минимум сотрудников').first().fill('3');
+  await intervals.getByLabel('Цель по сотрудникам').first().fill('3');
+  await card.getByLabel('Пожелания сотрудников').selectOption('ignore');
+  const hall = ['Старая зона 1', 'Старая зона 2', 'Старая зона 3', 'Старая зона 4'];
+  for (const zone of [...hall, 'Старая зона летника']) {
+    await card.getByLabel('Пространство для ' + zone, { exact: true }).selectOption({
+      label: zone.endsWith('летника') ? 'Летник' : 'Зал',
+    });
+    await card.getByRole('button', { name: 'Использовать ' + zone, exact: true }).click();
+  }
+  const recipes = [
+    [hall[0], hall[1], 'Старая зона летника'],
+    hall.filter(zone => zone !== omitted),
+    hall,
+  ];
+  for (const recipe of recipes) {
+    const schemes = await add('Схемы распределения');
+    await schemes.getByLabel('Интервал схемы').last().selectOption('morning');
+    for (const zone of recipe) await schemes.getByLabel(zone, { exact: true }).last().check();
+  }
+  await save();
+
+  async function publish(conflict = false) {
+    await page.locator('#tab-schedule').click();
+    await page.locator('#generate').click();
+    await expect(page.locator('#status')).toBeHidden();
+    await page.locator('#publish').click();
+    if (conflict) await expect(page.locator('#status')).toContainText('Конфликт зон');
+    else await expect(page.locator('#status')).toContainText('График опубликован');
+  }
+  await publish(true);
+  expect(await fixture.zones()).toEqual(legacy);
+  await page.locator('#tab-settings').click();
+  const schemes = await open('Схемы распределения');
+  await schemes.getByLabel(omitted, { exact: true }).nth(1).check();
+  await schemes.getByLabel(hall[3], { exact: true }).nth(1).uncheck();
+  await save();
+  await publish();
+  const adopted = await fixture.zones();
+  expect(adopted.map(({ version_id, ...assignment }) => assignment))
+    .toEqual(legacy.map(({ version_id, ...assignment }) => assignment));
+
+  await page.locator('#periodSelect').selectOption({ label: await page.locator('#periodSelect option')
+    .filter({ hasText: 'Следующий период' }).textContent() }, { force: true });
+  await publish();
+  const tomorrow = await fixture.zones(1);
+  expect(tomorrow).toHaveLength(3);
+  for (const row of adopted) {
+    const after = tomorrow.find(next => next.user_id === row.user_id);
+    expect(after.logical_id).not.toEqual(row.logical_id);
+  }
+  await page.locator('#tab-settings').click();
+  await open('Пространства обслуживания');
+  await spaces.getByLabel('Участвует в автоматическом распределении').last().check();
+  await save();
+  await publish();
+  expect((await fixture.zones(1)).some(row => row.logical_id === 'terrace_all')).toBe(true);
+
+  await fixture.addFourthWorker();
+  await page.reload();
+  await page.locator('#tab-settings').click();
+  await open('Пространства обслуживания');
+  await spaces.getByLabel('Участвует в автоматическом распределении').last().uncheck();
+  await open('Рабочие интервалы');
+  await intervals.getByLabel('Цель по сотрудникам').first().fill('4');
+  await save();
+  await publish();
+  const four = await fixture.zones(1);
+  expect(four).toHaveLength(4);
+  expect(four.some(row => row.logical_id === 'terrace_all')).toBe(false);
+
+  await page.locator('#tab-zones').click();
+  const zoneDay = page.locator('#zoneViewDate');
+  const currentDay = await page.evaluate(() => {
+    const date = new Date();
+    date.setUTCDate(date.getUTCDate() + 1);
+    return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Bishkek' }).format(date);
+  });
+  await zoneDay.fill(currentDay);
+  await zoneDay.dispatchEvent('change');
+  const zoneRoster = page.locator('#zoneDayRoster');
+  const selects = zoneRoster.getByRole('combobox');
+  await expect(selects).toHaveCount(4);
+  const destination = await selects.nth(1).inputValue();
+  await selects.first().selectOption(destination);
+  await zoneRoster.getByRole('button', { name: 'Назначить', exact: true }).first().click();
+  await expect(zoneRoster.getByText('Вручную', { exact: true })).toHaveCount(2);
+  const swapped = await fixture.zones(1);
+  await publish();
+  expect((await fixture.zones(1)).map(({ version_id, ...row }) => row))
+    .toEqual(swapped.map(({ version_id, ...row }) => row));
+
+  const locked = swapped.find(row => row.assignment_source === 'manual');
+  const oldTitle = 'Старая зона ' + locked.logical_id.at(-1);
+  const oldSection = locked.logical_id.at(-1);
+  const renamedTitle = 'Переименованная зона';
+  await page.locator('#tab-settings').click();
+  await open('Пространства обслуживания');
+  await spaces.getByLabel('Столы и участки через запятую').first().fill('1, 2, 3, 4, 6');
+  const definitions = await open('Зоны обслуживания');
+  const definition = title => definitions.locator('fieldset').filter({
+    has: page.locator('legend').getByText(title, { exact: true }),
+  });
+  await definition(oldTitle).getByLabel('Название зоны').fill(renamedTitle);
+  await definition(oldTitle).getByLabel('Участки зоны через запятую').fill(oldSection + ', 6');
+  const schemeOrder = await open('Схемы распределения');
+  await schemeOrder.getByRole('button', { name: 'Выше: Старая зона 2', exact: true }).last().click();
+  await save();
+  await publish();
+  expect((await fixture.zones(1)).map(({ version_id, ...row }) => row))
+    .toEqual(swapped.map(({ version_id, ...row }) => row));
+
+  await page.reload();
+  async function defineZone(title, parts) {
+    const group = await add('Зоны обслуживания');
+    await group.getByLabel('Название зоны').last().fill(title);
+    await group.getByLabel('Пространство зоны').last().selectOption({ label: 'Зал' });
+    await group.getByLabel('Участки зоны через запятую').last().fill(parts);
+  }
+  await page.locator('#tab-settings').click();
+  await open('Зоны обслуживания');
+  await definition(renamedTitle).getByRole('button', { name: 'Убрать' }).click();
+  // The three-person recipes may contain the same zone. Keep their size at three.
+  await defineZone('Часть зоны 1', oldSection);
+  await defineZone('Часть зоны 2', '6');
+  await open('Схемы распределения');
+  const formerRecipes = recipes.map(recipe => recipe.includes(oldTitle));
+  formerRecipes[1] = hall.slice(0, 3).includes(oldTitle);
+  for (const [i, hadZone] of formerRecipes.entries()) {
+    if (hadZone) await schemes.getByLabel('Часть зоны 1', { exact: true }).nth(i).check();
+  }
+  await save();
+  await publish(true);
+  expect((await fixture.zones(1)).find(row => row.user_id === locked.user_id)?.logical_id).toBe(locked.logical_id);
+  await page.reload();
+  await page.locator('#tab-settings').click();
+  await open('Зоны обслуживания');
+  await definition('Часть зоны 1').getByRole('button', { name: 'Убрать' }).click();
+  await definition('Часть зоны 2').getByRole('button', { name: 'Убрать' }).click();
+  await defineZone('Объединённая зона', oldSection + ', 6');
+  await save();
+  await page.reload();
+  await page.locator('#tab-settings').click();
+  await open('Схемы распределения');
+  for (const [i, hadZone] of formerRecipes.entries()) {
+    if (hadZone) await schemes.getByLabel('Объединённая зона', { exact: true }).nth(i).check();
+  }
+  await save();
+  await publish(true);
+  expect((await fixture.zones(1)).find(row => row.user_id === locked.user_id)?.logical_id).toBe(locked.logical_id);
 });

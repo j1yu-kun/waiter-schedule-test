@@ -8,6 +8,9 @@
 // HTML-шаблоны хранятся в index.html как неисполняемые text/html-блоки.
 // Это сохраняет фрагменты <tr>/<td>/<option> без исправлений HTML-парсером.
 const templateCache = new Map();
+function assignmentSourceLabel(source) {
+	return { automatic: 'Авто', manual: 'Вручную', legacy_unknown: 'Не определено' }[source] || '';
+}
 function renderTemplate(id, values = {}) {
 	if (!templateCache.has(id)) {
 		const source = document.getElementById(id);
@@ -1679,8 +1682,10 @@ function restoreDisclosures(root) {
 	});
 }
 /* Разделы смен → невыполненные/выполненные. Статус не дублируется в строке. */
-function taskGroups(tasks, prefix, editable = false) {
-	return ['morning', 'evening']
+function taskGroups(tasks, prefix, editable = false, snapshot) {
+	const configured = new Set(tasks.map(task => task.shift).filter(shift => shift.startsWith('type:')));
+	return ['morning', 'evening', ...configured]
+		.filter(shift => !configured.size || tasks.some(task => task.shift === shift))
 		.map((shift) => {
 			const rows = tasks
 				.filter((t) => t.shift === shift)
@@ -1695,14 +1700,19 @@ function taskGroups(tasks, prefix, editable = false) {
 					const content =
 						matching
 							.map((t) => {
-								const name =
-									profiles.find((p) => p.id === t.user_id)?.name || 'Сотрудник';
+								const name = t.user_id
+									? profiles.find((p) => p.id === t.user_id)?.name || 'Сотрудник'
+									: 'Не назначено';
+								const detail = [t.description, t.assignmentIssue, assignmentSourceLabel(t.assignmentSource)]
+									.filter(Boolean).join(' · ');
+								const description = detail ? '<small>' + esc(detail) + '</small>' : '';
 								return editable
 									? renderTemplate('tpl-task-row-label', {
 											taskId: t.id,
 											checked: t.done ? 'checked' : '',
-											disabled: t.user_id === me.id ? '' : 'disabled',
+											disabled: t.user_id === me.id && !t.done ? '' : 'disabled',
 											title: esc(t.title),
+											description,
 											employee:
 												t.user_id === me.id
 													? ''
@@ -1713,6 +1723,7 @@ function taskGroups(tasks, prefix, editable = false) {
 									: renderTemplate('tpl-task-summary-row', {
 											title: esc(t.title),
 											name: esc(name),
+											description,
 										});
 							})
 							.join('') || renderTemplate('tpl-render-p-2');
@@ -1728,7 +1739,8 @@ function taskGroups(tasks, prefix, editable = false) {
 			return renderTemplate('tpl-task-group', {
 				key: `${prefix}-${shift}`,
 				open: '',
-				title: shift === 'morning' ? 'Утро' : 'Вечер',
+				title: shift === 'morning' ? 'Утро' : shift === 'evening' ? 'Вечер'
+					: esc(snapshot?.shifts?.find(type => type.id === shift.slice(5))?.name || 'Смена'),
 				count: `${rows.filter((t) => t.done).length}/${rows.length}`,
 				content,
 			});
@@ -1790,24 +1802,33 @@ async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader()
 		list.textContent = 'График на сегодня ещё не опубликован.';
 		return;
 	}
-	const [tasks, roster] = await Promise.all([
-		db.from('task_items').select('*').eq('version_id', latest[0].id).eq('day', today),
+	const [tasks, roster, metadata] = await Promise.all([
+		db.from('task_items').select('id,day,shift,title,user_id,done,description')
+			.eq('version_id', latest[0].id).eq('day', today),
 		daily.roster(latest[0].id, today),
+		me.role === 'admin' ? db.rpc('manager_task_assignments', { p_version: latest[0].id, p_day: today }) : null,
 	]);
 	const rows = check(tasks), crew = roster;
 	if (token !== tasksRequest) return;
 	// Запоминаем раскрытие непосредственно перед обновлением DOM, включая действия во время запроса.
 	rememberDisclosures(list);
-	if (me.role === 'admin') list.innerHTML = taskGroups(rows, 'admin');
+	const snapshot = latest[0].service_snapshot;
+	if (me.role === 'admin') {
+		const sources = new Map((metadata ? check(metadata) ?? [] : []).map(item => [String(item.id), item]));
+		list.innerHTML = taskGroups(rows.map(task => {
+			const assignment = sources.get(String(task.id));
+			return { ...task, assignmentSource: assignment?.source, assignmentIssue: assignment?.issue };
+		}), 'admin', false, snapshot);
+	}
 	else {
 		card.hidden =
 			!crew.some((a) => a.user_id === me.id) && !rows.some((t) => t.user_id === me.id);
 		const mine = rows.filter((t) => t.user_id === me.id),
 			colleagues = rows.filter((t) => t.user_id !== me.id);
 		list.innerHTML = renderTemplate('tpl-load-tasks-h3', {
-			myTasks: taskGroups(mine, 'mine', true),
+			myTasks: taskGroups(mine, 'mine', true, snapshot),
 			colleagueCount: colleagues.length,
-			colleagueTasks: taskGroups(colleagues, 'colleagues', true),
+			colleagueTasks: taskGroups(colleagues, 'colleagues', true, snapshot),
 		});
 		list.querySelectorAll('[data-task]:not(:disabled)').forEach(
 			(el) =>
@@ -1852,12 +1873,10 @@ $('#taskForm').onsubmit = run(async (e) => {
 	)
 		throw Error('У сотрудника нет выбранной смены в опубликованном графике');
 	check(
-		await db.from('task_items').insert({
-			version_id: v.id,
-			day,
-			shift,
-			user_id: uid,
-			title: $('#taskTitle').value.trim(),
+		await db.rpc('manage_task', {
+			p_version: v.id, p_task: null, p_day: day, p_shift: shift,
+			p_member: uid, p_title: $('#taskTitle').value.trim(), p_description: '',
+			p_expected_member: null,
 		}),
 	);
 	$('#taskTitle').value = '';

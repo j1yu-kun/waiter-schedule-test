@@ -5,6 +5,7 @@
 	const reload = host.querySelector('[data-operations-reload]');
 	const b4 = 'b4000000-0000-4000-8000-000000000004';
 	let configuration, revision, key, busy = false;
+	let zoneCatalog = null, savedZones = [];
 	const id = prefix => prefix + crypto.randomUUID().replaceAll('-', '');
 	const localKey = () => ['branch-operations', config.url, me?.id, activeBranch].join(':');
 	const named = items => items.map(item => [item.id, item.name]);
@@ -57,6 +58,20 @@
 		};
 		updateLegend();
 		group.append(legend);
+		const order = document.createElement('ol');
+		function renderOrder() {
+			if (attribute !== 'zones') return;
+			order.replaceChildren(...object.zones.map((zone, index) => {
+				const row = document.createElement('li');
+				const label = options.find(([value]) => value === zone)?.[1] || zone;
+				row.append(label, ' ');
+				if (index > 0) row.append(button('Выше: ' + label, () => {
+					[object.zones[index - 1], object.zones[index]] = [object.zones[index], object.zones[index - 1]];
+					remember(); renderOrder();
+				}));
+				return row;
+			}));
+		}
 		if (!options.length) group.append('Сначала добавьте записи в связанном разделе.');
 		for (const [value, text] of options) {
 			const label = document.createElement('label');
@@ -68,12 +83,78 @@
 				object[attribute] = object[attribute].filter(item => item !== value);
 				if (input.checked) object[attribute].push(value);
 				updateLegend();
+				renderOrder();
 				remember();
 			};
 			label.append(input, ' ' + text);
 			group.append(label);
 		}
+		if (attribute === 'zones') {
+			group.append(order);
+			renderOrder();
+		}
 		return group;
+	}
+
+	function existingZones() {
+		const panel = document.createElement('details');
+		panel.open = zoneCatalog !== null;
+		const summary = document.createElement('summary');
+		summary.textContent = 'Использовать существующую зону';
+		panel.append(summary);
+		if (zoneCatalog === null) {
+			panel.append(button('Загрузить каталог зон филиала', async () => {
+				const captured = localKey();
+				try {
+					const rows = check(await db.rpc('branch_zone_catalog'));
+					if (captured !== localKey()) return;
+					zoneCatalog = rows;
+					render();
+				} catch (error) { status.textContent = error.message || 'Не удалось загрузить зоны.'; }
+			}));
+			return panel;
+		}
+		const available = zoneCatalog.filter(zone => !configuration.zones.some(item => item.id === zone.id));
+		if (!available.length) panel.append('Все зоны каталога уже используются или каталог пуст.');
+		if (zoneCatalog.length && !configuration.intervals.length && !configuration.shifts.length) {
+			panel.append(button('Использовать прежние интервалы и типы смен', () => {
+				configuration.shifts = structuredClone(branchScheduling.legacy);
+				configuration.intervals = [
+					{ id: 'morning', name: 'Утро', minimum: 0, target: 0 },
+					{ id: 'evening', name: 'Вечер', minimum: 0, target: 0 },
+				];
+				status.textContent = 'Укажите потребность в сотрудниках для прежних интервалов.';
+				remember(); render();
+			}));
+		}
+		for (const zone of available) {
+			const row = document.createElement('div');
+			row.className = 'staffing-actions';
+			const label = document.createElement('span');
+			const duplicateName = zoneCatalog.some(other => other.id !== zone.id && other.name === zone.name);
+			label.textContent = [zone.name, zone.tables, duplicateName ? zone.id : ''].filter(Boolean).join(' · ');
+			const selector = document.createElement('select');
+			selector.setAttribute('aria-label', 'Пространство для ' + zone.name);
+			selector.add(new Option('Выберите пространство…', ''));
+			for (const space of configuration.spaces) selector.add(new Option(space.name, space.id));
+			row.append(label, selector, button('Использовать ' + zone.name, () => {
+				if (!selector.value) {
+					status.textContent = 'Сначала создайте и выберите пространство для зоны.';
+					return;
+				}
+				let items;
+				try { items = JSON.parse(zone.tables); } catch { items = null; }
+				if (!Array.isArray(items)) items = (zone.tables || '').split(',');
+				items = [...new Set(items.map(item => String(item).trim()).filter(Boolean))];
+				const space = configuration.spaces.find(item => item.id === selector.value);
+				space.items = [...new Set([...space.items, ...items])];
+				configuration.zones.push({ id: zone.id, name: zone.name, space: space.id, items });
+				openSections.add('Зоны обслуживания');
+				remember(); render();
+			}));
+			panel.append(row);
+		}
+		return panel;
 	}
 
 	function section(title, items, fields, create, removable = true, orderable = false) {
@@ -108,7 +189,14 @@
 				remember(); render();
 			}));
 			if (removable) actions.append(button('Убрать', () => {
-				if (!confirm('Убрать эту запись из новых настроек?')) return;
+				if (!confirm(items === configuration.zones
+					? 'Убрать зону из новых схем? Опубликованные графики сохранятся.'
+					: 'Убрать эту запись из новых настроек?')) return;
+				if (items === configuration.zones) {
+					for (const scheme of configuration.schemes) {
+						scheme.zones = scheme.zones.filter(zone => zone !== item.id);
+					}
+				}
 				items.splice(index, 1);
 				remember(); render();
 			}));
@@ -166,7 +254,6 @@
 		controls.className = 'operations-fields';
 		controls.append(
 			field('Рабочих дней в неделю, максимум', rules, 'maxDays', 'number'),
-			field('Подряд рабочих дней, максимум', rules, 'maxConsecutive', 'number'),
 			field('Выходных в периоде, минимум', rules, 'daysOff', 'number'),
 			field('Пожелания сотрудников', rules, 'wishes', 'select', [...modes, ['ignore', 'Не учитывать']]),
 			field('Распределять нагрузку равномернее', rules, 'balance', 'checkbox'),
@@ -201,6 +288,7 @@
 				field('Сезонное пространство', item, 'seasonal', 'checkbox'),
 				field('Участвует в автоматическом распределении', item, 'active', 'checkbox'),
 			], () => ({ id: id('p-'), name: '', items: [], seasonal: false, active: true })),
+			existingZones(),
 			section('Зоны обслуживания', zones, item => [
 				field('Название зоны', item, 'name'), field('Пространство зоны', item, 'space', 'select', named(spaces)),
 				field('Участки зоны через запятую', item, 'items', 'list'),
@@ -224,6 +312,8 @@
 			if (discard) sessionStorage.removeItem(captured);
 			const pending = JSON.parse(sessionStorage.getItem(captured) || 'null');
 			key = captured;
+			zoneCatalog = null;
+			savedZones = result.operations?.zones ?? [];
 			revision = pending?.revision ?? result.revision;
 			configuration = pending?.configuration ?? result.operations ?? branchScheduling.configuration(activeBranch === b4);
 			render();
@@ -248,13 +338,28 @@
 		if (busy) return;
 		const submit = form.querySelector('[type=submit]');
 		const value = JSON.parse(JSON.stringify(configuration));
+		const previousZones = savedZones.length ? savedZones : value.schemes.length ? zoneCatalog ?? [] : [];
+		const omitted = previousZones.filter(zone => !value.zones.some(item => item.id === zone.id));
 		const captured = key;
 		busy = true;
 		submit.disabled = true;
 		try {
+			const activeSpaces = new Set(value.spaces.filter(space => space.active).map(space => space.id));
+			const activeZones = value.zones.filter(zone => activeSpaces.has(zone.space)).map(zone => zone.id);
+			const risks = savedZones.length || zoneCatalog?.length
+				? check(await db.rpc('branch_zone_transition_risks', { active_zones: activeZones })) ?? [] : [];
+			if (captured !== localKey()) return;
+			const warnings = [];
+			if (omitted.length) warnings.push('Вне новых схем: ' + omitted.map(zone => zone.name).join(', ') + '.');
+			if (risks.length) warnings.push('Назначения в недоступных зонах, ближайшие даты:\n' +
+				risks.map(item => item.day + ' · ' + (value.intervals.find(interval => interval.id === item.shift)?.name || item.shift) +
+					' · ' + item.assignments).join('\n'));
+			if (warnings.length && !confirm(warnings.join('\n\n') +
+				'\n\nОпубликованные графики сохранятся. Продолжить?')) return;
 			const saved = check(await db.rpc('save_branch_operations', { value, expected_revision: revision }));
 			if (captured !== localKey()) return;
 			revision = saved;
+			savedZones = value.zones;
 			operationsContext = { epoch: sessionEpoch, revision, operations: value };
 			if (JSON.stringify(value) === JSON.stringify(configuration)) sessionStorage.removeItem(captured);
 			else remember();
