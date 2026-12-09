@@ -1,0 +1,13 @@
+{
+  "name": "waiter-schedule-test",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "test": "playwright test",
+    "test:auth": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File tools/run-auth-audit.ps1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2"
+  }
+}

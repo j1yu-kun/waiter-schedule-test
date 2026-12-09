@@ -316,6 +316,27 @@
 					</details>
                     </div>
                     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+						<section id="branchOperations" class="card" hidden>
+							<h2>Смены, правила и планировка</h2>
+							<p data-operations-status role="status"></p>
+							<button type="button" data-operations-reload hidden>Загрузить сохранённые</button>
+							<form data-operations-form hidden></form>
+						</section>
+						<section id="branchStaffing" class="card" hidden>
+							<h2>Потребность в сотрудниках</h2>
+							<p id="staffingStatus" role="status" aria-live="polite"></p>
+							<button id="staffingReload" type="button" hidden>Загрузить текущие настройки</button>
+							<form id="staffingForm" hidden>
+								<p>Минимум отмечает критический недобор. Цель используется при составлении черновика.</p>
+								<div id="staffingWeek" class="staffing-days"></div>
+								<h3>Особые даты</h3>
+								<div id="staffingDates" class="staffing-days"></div>
+								<div class="staffing-actions">
+									<button id="staffingAddDate" type="button">Добавить дату</button>
+									<button type="submit">Сохранить потребность</button>
+								</div>
+							</form>
+						</section>
 						<section id="zoneSettings" class="card">
 							<h2>Настройка летника</h2>
 							<p data-z-period=""></p>
@@ -901,7 +922,7 @@
 		</script>
 		<!-- tpl-table-span: table; поля: shiftClass, shiftLabel. -->
 		<script type="text/html" id="tpl-table-span">
-			<span class="shift-badge shift-{{shiftClass}}">{{shiftLabel}}</span>
+			<span class="shift-badge shift-{{shiftClass}}" style="{{shiftStyle}}">{{shiftLabel}}</span>
 		</script>
 		<!-- tpl-table-td: table; поля: cell. -->
 		<script type="text/html" id="tpl-table-td">
@@ -932,19 +953,12 @@
 						<th>Сотрудник</th>
 						{{dates}}
 						<th>Смен</th>
-						<th>У/В</th>
+						<th>{{multiHeader}}</th>
 					</tr>
 				</thead>
 				<tbody>
 					{{employees}}
-					<tr>
-						<th>Утро</th>
-						{{morningTotals}}
-					</tr>
-					<tr>
-						<th>Вечер</th>
-						{{eveningTotals}}
-					</tr>
+					{{totals}}
 				</tbody>
 			</table>
 		</script>
@@ -1321,6 +1335,7 @@
 		<script src="tenant.js"></script>
 		<script src="routes.js"></script>
 		<script src="notifications.js"></script>
+		<script src="schedule-rules.js"></script>
 		<script src="script.js"></script>
 	</body>
 </html>

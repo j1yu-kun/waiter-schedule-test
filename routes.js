@@ -1,6 +1,6 @@
 // Fragment routes work under both the Pages project prefix and the local server.
 const adminViews = ['schedule', 'tasks', 'zones', 'employees', 'settings'];
-const deferredViews = ['tasks', 'zones', 'employees', 'management'];
+const deferredViews = ['tasks', 'zones', 'employees', 'settings', 'management'];
 const viewLoads = new Map();
 
 function loadPortalView(view) {
@@ -140,7 +140,8 @@ async function applyPortalRoute() {
 	if (scopedManagement && route !== 'moderator') {
 		history.replaceState(null, '', location.pathname + location.search + workspaceHash(slug, 'moderator'));
 	}
-	const allowed = adminViews.filter(view => view === 'employees' || portalModule(view === 'settings' ? 'zones' : view));
+	const allowed = adminViews.filter(view => view === 'employees' ||
+		(view === 'settings' ? portalModule('schedule') || portalModule('zones') : portalModule(view)));
 	const requested = route.startsWith('admin/') ? route.slice(6) : '';
 	const view = me?.role === 'admin' && requested ? (
 		allowed.includes(requested) ? requested : allowed[0]
@@ -207,7 +208,8 @@ async function applyPortalRoute() {
 			if (me && homeDailyStale) await refreshHomeDaily();
 			return;
 		}
-		if (deferredViews.includes(view)) await loadPortalView(view);
+	if (deferredViews.includes(view)) await loadPortalView(view);
+	if (view === 'settings') await loadPortalView('branch-operations');
 		if (visit !== routeVisit || epoch !== sessionEpoch) return;
 		if (view === 'schedule') await ensureScheduleEditor();
 		if (view === 'employees') await loadRegistrationRequests();

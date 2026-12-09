@@ -1329,3 +1329,83 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 	#tenantControls label { max-width: 100%; }
 	.admin-tabs button { flex: 1 1 30%; }
 }
+.staffing-days {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+	gap: .75rem;
+	margin-block: .75rem;
+}
+.staffing-days fieldset {
+	min-width: 0;
+	border: 1px solid var(--line, #d4d4d8);
+	border-radius: .75rem;
+	padding: .75rem;
+}
+.staffing-values {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: .5rem;
+	margin-block: .5rem;
+}
+.staffing-values label {
+	margin: 0;
+}
+.staffing-values input {
+	width: 100%;
+	min-width: 0;
+}
+.staffing-copy {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: end;
+	gap: .5rem;
+}
+.staffing-copy select {
+	min-width: 0;
+	padding-inline: 8px 22px;
+}
+.staffing-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .5rem;
+}
+.zone-assignment-row {
+	align-items: end;
+	margin-block: .5rem;
+}
+.zone-assignment-row label {
+	margin: 0;
+}
+.operations-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+	gap: .5rem;
+}
+#branchOperations fieldset {
+	min-width: 0;
+	border: 1px solid #dbe5dc;
+	border-radius: .75rem;
+	margin-block: .6rem;
+}
+#branchOperations .operations-fields label {
+	margin: 0;
+	min-width: 0;
+}
+#branchOperations .operations-check {
+	display: flex;
+	align-items: center;
+	gap: .6rem;
+	min-height: 44px;
+}
+#branchOperations input[type='checkbox'] {
+	flex: 0 0 1.25rem;
+	width: 1.25rem;
+	height: 1.25rem;
+	min-height: 0;
+	margin: 0;
+	accent-color: #345e4a;
+}
+#branchOperations input[type='color'] {
+	min-height: 44px;
+	padding: .4rem;
+}

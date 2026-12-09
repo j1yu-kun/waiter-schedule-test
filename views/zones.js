@@ -287,7 +287,7 @@
 			const latest = check(
 				await db
 					.from('schedule_versions')
-					.select('id')
+					.select('id,service_snapshot')
 					.eq('period_id', p.id)
 					.order('id', { ascending: false })
 					.limit(1),
@@ -323,6 +323,69 @@
 			if (token !== request) return;
 			if (current[0]?.id !== version) {
 				message.textContent = 'График изменился. Нажмите «Обновить».';
+				return;
+			}
+			const configuration = latest[0]?.service_snapshot;
+			const customZones = configuration?.schemes?.length || configuration?.zones?.length;
+			$('#zoneSwapAccordion').hidden = Boolean(customZones);
+			if (configuration) {
+				for (const interval of configuration.intervals) {
+					const people = roster.filter(member => configuration.shifts.find(shift => shift.id === member.shift)
+						?.intervals.includes(interval.id));
+					if (!people.length) continue;
+					const heading = document.createElement('h4');
+					heading.textContent = interval.name;
+					content.append(heading);
+					for (const member of people) {
+						const line = document.createElement('div');
+						line.className = 'staffing-actions zone-assignment-row';
+						const assignment = zones.find(row => row.user_id === member.user_id && row.shift === interval.id);
+						const label = document.createElement('label');
+						label.textContent = name(member.user_id);
+						const currentZone = configuration.zones.find(zone => (zone.code ?? zone.id) === assignment?.zone_code);
+						if (customZones && date >= bishkekToday()) {
+							const select = document.createElement('select');
+							const choices = zones.filter(row => row.shift === interval.id);
+							select.add(new Option('Выберите зону', ''));
+							for (const zone of configuration.zones) {
+								const code = zone.code ?? zone.id;
+								const worker = choices.find(row => row.zone_code === code);
+								select.add(new Option(zone.name + ' · ' + zone.items.join(', ') +
+									(worker && worker.user_id !== member.user_id ? ' · обмен с ' + name(worker.user_id) : ''), code));
+							}
+							const currentCode = currentZone?.code ?? currentZone?.id;
+							select.value = currentCode || '';
+							const save = document.createElement('button');
+							save.type = 'button';
+							save.textContent = 'Назначить';
+							save.disabled = true;
+							select.onchange = () => { save.disabled = !select.value || select.value === currentCode; };
+							save.onclick = async () => {
+								const occupant = choices.find(row => row.zone_code === select.value);
+								if (occupant && !confirm('Обменять зоны этих сотрудников?')) return;
+								save.disabled = true;
+								try {
+									check(await db.rpc('assign_service_zone', {
+										p_version: version, p_day: date, p_interval: interval.id, p_member: member.user_id,
+										p_zone: select.value, p_previous: assignment?.zone_code ?? null,
+										p_occupant: occupant?.user_id ?? null,
+									}));
+									document.dispatchEvent(new Event('portal:zones-changed'));
+								} catch (error) {
+									if (token === request) message.textContent = error.message || 'Не удалось назначить зону.';
+								} finally { save.disabled = false; }
+							};
+							label.append(select);
+							line.append(label, save);
+						} else {
+							label.append(' · ' + (currentZone ? currentZone.name + ' · ' + currentZone.items.join(', ') :
+								zoneText(zones, member.user_id, interval.id)));
+							line.append(label);
+						}
+						content.append(line);
+					}
+				}
+				message.textContent = roster.length ? p.name : 'На эту дату смен нет.';
 				return;
 			}
 			content.innerHTML = [

@@ -54,6 +54,10 @@
 
 Управляющий интерфейс и смена области — [tenant.js](tenant.js). Серверные роли, миграции и дальнейшие модули описаны в [архитектурном плане](MULTI_TENANT_ARCHITECTURE_PLAN.md). Проверки границ — [SQL](tests/tenant-boundaries.sql) и [живой Playwright](tests/publication-live-e2e.mjs). Текущая публикация Realtime содержит branch_revisions.
 
+Потребность в сотрудниках в локальной версии этапа 10 настраивается в [филиальной форме](views/settings.js). Сохранение, версия публикации, проверки и откат описаны в [настройках филиала](BRANCH_CONFIGURATION.md).
+
+Конструктор смен, правил и планировки — [views/branch-operations.js](views/branch-operations.js). Общий расчёт графика — [schedule-rules.js](schedule-rules.js). Серверные настройки, зоны и проверка обязательных правил находятся в [миграциях этапа 10](supabase/migrations/README.md#кандидат-этапа-10-и-журнал-test).
+
 ## Контрольная версия SPA
 
 [Маршруты, границы модулей и хранение контекста](UI_ARCHITECTURE.md) описывают слой [routes.js](routes.js) и отложенные представления в `views/`. [Продуктовые требования](PRODUCT_REQUIREMENTS.md) и [дорожная карта](PRODUCT_ROADMAP.md) фиксируют полномочия и будущие модули. [Отчёт о производительности](PERFORMANCE_AUDIT.md) содержит методику, результаты и статус ручной приёмки.

@@ -111,41 +111,95 @@ function allows(c, s) {
 		}[c] || []
 	).includes(s);
 }
-/* Проверка доступности сотрудника и недельного лимита для черновика. */
-function eligible(uid, d, s, rows) {
-	if (!allows(choice(uid, d), s)) return false;
-	if (rows.some((x) => x.user_id === uid && x.day === d)) return false;
-	return rows.filter((x) => x.user_id === uid && week(x.day) === week(d)).length < 5;
-}
 /* Подсчёт утреннего и вечернего состава: Д и У/В учитываются в обоих. */
 function coverage(rows, d) {
 	let x = rows.filter((r) => r.day === d);
 	return {
-		u: x.filter((r) => ['у', 'у/в', 'д'].includes(r.shift)).length,
-		v: x.filter((r) => ['в', 'у/в', 'д'].includes(r.shift)).length,
+		u: new Set(x.filter((r) => ['у', 'у/в', 'д'].includes(r.shift)).map(r => r.user_id)).size,
+		v: new Set(x.filter((r) => ['в', 'у/в', 'д'].includes(r.shift)).map(r => r.user_id)).size,
 	};
 }
-/* Требуемое количество сотрудников в будни и выходные. */
-function target(d) {
-	let k = new Date(d + 'T12:00:00Z').getUTCDay();
+let staffingContext;
+let operationsContext;
+function currentOperations() {
+	return operationsContext?.epoch === sessionEpoch ? operationsContext.operations : null;
+}
+function shiftCovers(snapshot, shiftId, interval) {
+	return (snapshot?.shifts ?? branchScheduling.legacy).some(shift =>
+		shift.id === shiftId && shift.intervals.includes(interval));
+}
+async function readOperations() {
+	const epoch = sessionEpoch;
+	const result = check(await db.rpc('branch_operations'));
+	if (epoch === sessionEpoch) operationsContext = { epoch, ...result };
+	return result;
+}
+function planningInput(operations) {
 	return {
-		u: k === 0 || k === 6 ? 5 : 4,
-		v: 4,
+		operations, dates, staff: profiles.filter(person => person.role === 'staff'),
+		boundary: assigned.filter(row => !dates.includes(row.day)),
+		preference: choice, addDay: dayAdd, monday: week, staffingForDay: target,
 	};
+}
+const b4HistoricalStaffing = {
+	dates: {},
+	week: Array.from({ length: 7 }, (_, day) => {
+		const morning = day >= 5 ? 5 : 4;
+		return [morning, morning, 4, 4];
+	}),
+};
+function currentStaffing() {
+	return staffingContext?.epoch === sessionEpoch ? staffingContext.staffing : null;
+}
+async function readStaffing() {
+	const epoch = sessionEpoch;
+	const result = check(await db.rpc('get_branch_staffing'));
+	if (epoch === sessionEpoch) staffingContext = { epoch, ...result };
+	return result;
+}
+function target(d, staffing = currentStaffing()) {
+	const weekday = (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7;
+	if (!staffing) return { u: null, v: null, minU: null, minV: null };
+	const [minU, u, minV, v] = staffing.dates[d] ?? staffing.week?.[weekday] ?? [];
+	return { u, v, minU, minV };
 }
 /* Предупреждения к графику перед сохранением и публикацией. */
 function issues(rows) {
+	const operations = currentOperations();
+	if (operations) {
+		const input = planningInput(operations);
+		const shifts = new Map(operations.shifts.map(shift => [shift.id, shift]));
+		const warnings = [];
+		for (const day of dates) {
+			const counts = branchScheduling.counts(rows, day, operations);
+			for (const need of branchScheduling.requirements(operations, day, target)) {
+				const count = counts[need.id];
+				if (count < need.target) warnings.push(
+					`${label(day)}, ${need.name}: ${count} из ${need.target}` +
+					(count < need.minimum ? ` (минимум ${need.minimum})` : ''));
+			}
+		}
+		for (const row of rows) {
+			const shift = shifts.get(row.shift);
+			const reason = shift?.active ? branchScheduling.assignmentIssue({ ...row, shift },
+				[...input.boundary, ...rows.filter(other => other !== row)], input) : 'Тип смены деактивирован';
+			if (reason) warnings.push(`${label(row.day)}, ${profiles.find(p => p.id === row.user_id)?.name || 'Сотрудник'}: ${reason}`);
+		}
+		return warnings;
+	}
 	let all = [...assigned.filter((x) => !dates.includes(x.day)), ...rows],
 		problems = [];
 	let missing = profiles.filter((p) => p.role === 'staff' && dates.some((d) => !choice(p.id, d)));
 	if (missing.length)
 		problems.push('Не все дни заполнены: ' + missing.map((p) => p.name).join(', '));
+	if (!currentStaffing()) problems.push('Укажите потребность в сотрудниках в настройках филиала.');
 	for (let d of dates) {
 		let c = coverage(rows, d),
 			t = target(d);
 		if (c.u < t.u || c.v < t.v)
 			problems.push(
-				`${label(d)}: не хватает утром ${Math.max(0, t.u - c.u)}, вечером ${Math.max(0, t.v - c.v)}`,
+				`${label(d)}: до цели не хватает утром ${Math.max(0, t.u - c.u)}, вечером ${Math.max(0, t.v - c.v)}` +
+				(c.u < t.minU || c.v < t.minV ? ' (ниже минимальной численности)' : ''),
 			);
 	}
 	for (let x of rows) {
@@ -178,6 +232,34 @@ function renderAvailability() {
 		: 'Сбор пожеланий закрыт.';
 	$('#saveAvailability').disabled = locked;
 	$('#saveAvailability').hidden = submitted || locked;
+	const operations = currentOperations();
+	if (operations) {
+		el.replaceChildren(...dates.map(day => {
+			const row = document.createElement('div');
+			row.className = 'day';
+			row.dataset.day = day;
+			const field = document.createElement('label');
+			field.textContent = label(day);
+			const select = document.createElement('select');
+			select.add(new Option('Выходной', 'off'));
+			for (const shift of operations.shifts.filter(item => item.active)) {
+				select.add(new Option(branchScheduling.shiftLabel(shift), shift.wish || shift.id));
+			}
+			const wish = choice(me.id, day);
+			const selectedShift = operations.shifts.find(item => wish && (item.id === wish || item.wish === wish));
+			select.value = selectedShift?.wish || selectedShift?.id || 'off';
+			if (!select.value) select.value = 'off';
+			select.disabled = locked;
+			select.onchange = () => {
+				availabilityDirty = true;
+				$('#saveAvailability').hidden = false;
+			};
+			field.append(select);
+			row.append(field);
+			return row;
+		}));
+		return;
+	}
 	el.innerHTML = dates
 		.map((d) => {
 			let c = choice(me.id, d);
@@ -225,7 +307,8 @@ function renderAvailability() {
 	});
 }
 /* Общий рендер таблицы для опубликованного графика и редактируемого черновика. */
-function table(rows, editable = false) {
+function table(rows, editable = false, staffing = null, operations = null) {
+	const shiftNames = new Map((operations?.shifts ?? branchScheduling.legacy).map(shift => [shift.id, shift]));
 	rows = rows.filter((x) => profiles.some((p) => p.id === x.user_id && p.role === 'staff'));
 	if (!dates.length) return renderTemplate('tpl-table-p');
 	return renderTemplate('tpl-table-table', {
@@ -250,7 +333,7 @@ function table(rows, editable = false) {
 									? renderTemplate('tpl-table-button', {
 											userId: p.id,
 											date: d,
-											shiftLabel: s || '—',
+										shiftLabel: esc(shiftNames.get(s)?.label || s || '—'),
 										})
 									: s
 										? renderTemplate('tpl-table-span', {
@@ -262,34 +345,30 @@ function table(rows, editable = false) {
 															: s === 'в'
 																? 'evening'
 																: 'day',
-												shiftLabel: esc(s.toUpperCase()),
+										shiftLabel: esc(shiftNames.get(s)?.label || s.toUpperCase()),
+										shiftStyle: operations ? branchScheduling.colorStyle(shiftNames.get(s)?.color) : '',
 											})
 										: '—',
 							});
 						})
 						.join(''),
 					shiftCount: rows.filter((a) => a.user_id === p.id).length,
-					fullDayCount: rows.filter((a) => a.user_id === p.id && a.shift === 'у/в')
+					fullDayCount: rows.filter((a) => a.user_id === p.id &&
+						(operations ? shiftNames.get(a.shift)?.intervals.length > 1 : a.shift === 'у/в'))
 						.length,
 				}),
 			)
 			.join(''),
-		morningTotals: dates
-			.map((d) =>
-				renderTemplate('tpl-table-td-2', {
-					actual: coverage(rows, d).u,
-					required: target(d).u,
-				}),
-			)
-			.join(''),
-		eveningTotals: dates
-			.map((d) =>
-				renderTemplate('tpl-table-td-3', {
-					actual: coverage(rows, d).v,
-					required: target(d).v,
-				}),
-			)
-			.join(''),
+		multiHeader: operations ? 'Несколько интервалов' : 'У/В',
+		totals: (operations?.intervals ?? [
+			{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' },
+		]).map(interval => '<tr><th>' + esc(interval.name) + '</th>' + dates.map(day => {
+			const actual = operations ? branchScheduling.counts(rows, day, operations)[interval.id] :
+				coverage(rows, day)[interval.id === 'morning' ? 'u' : 'v'];
+			const required = operations ? branchScheduling.requirements(operations, day, date => target(date, staffing))
+				.find(item => item.id === interval.id)?.target : target(day, staffing)[interval.id === 'morning' ? 'u' : 'v'];
+			return renderTemplate('tpl-table-td-2', { actual, required: required ?? '—' });
+		}).join('') + '</tr>').join(''),
 	});
 }
 /* Предупреждения и редактирование ячеек черновика. */
@@ -303,7 +382,8 @@ function renderDraft() {
 			})
 		: renderTemplate('tpl-render-draft-p-2');
 	restoreDisclosures($('#draftInfo'));
-	$('#draftGrid').innerHTML = table(draft, true);
+	const operations = currentOperations();
+	$('#draftGrid').innerHTML = table(draft, true, currentStaffing(), operations);
 	$('#draftGrid')
 		.querySelectorAll('button')
 		.forEach(
@@ -312,13 +392,13 @@ function renderDraft() {
 					let old = draft.find(
 						(x) => x.user_id === b.dataset.uid && x.day === b.dataset.day,
 					);
-					let s = prompt(
-						'Введите у, в, у/в, д или оставьте пустым для выходного:',
-						old?.shift || '',
-					);
-					if (s === null) return;
-					s = s.trim().toLowerCase();
-					if (!['', 'у', 'в', 'у/в', 'д'].includes(s)) {
+					const shifts = (operations?.shifts ?? branchScheduling.legacy).filter(shift => shift.active);
+					const answer = prompt('Введите обозначение смены (' + shifts.map(shift => shift.label).join(', ') +
+						') или оставьте поле пустым для выходного:', shifts.find(shift => shift.id === old?.shift)?.label || '');
+					if (answer === null) return;
+					const symbol = answer.trim().toLowerCase();
+					const s = shifts.find(shift => shift.label.toLowerCase() === symbol)?.id;
+					if (symbol && !s) {
 						notice('Неизвестное обозначение смены.');
 						return;
 					}
@@ -446,6 +526,8 @@ async function ensureScheduleEditor() {
 		const [available, saved] = await Promise.all([
 			db.from('availability').select('*').eq('period_id', p.id).then(check),
 			db.from('schedule_drafts').select('*').eq('period_id', p.id).maybeSingle().then(check),
+			readStaffing().catch(() => null),
+			readOperations().catch(() => null),
 		]);
 		if (!current()) return;
 		prefs = available;
@@ -662,7 +744,11 @@ let chosen =
 	$('#publishedInfo').textContent = chosen
 		? 'Опубликован: ' + new Date(chosen.created_at).toLocaleString('ru-RU')
 		: 'График ещё не опубликован.';
-	$('#scheduleGrid').innerHTML = chosen ? table(rows) : renderTemplate('tpl-render-schedule-p');
+	const historicalStaffing = chosen?.staffing_snapshot ??
+		(activeBranch === 'b4000000-0000-4000-8000-000000000004' ? b4HistoricalStaffing : null);
+	$('#scheduleGrid').innerHTML = chosen
+		? table(rows, false, historicalStaffing, chosen.service_snapshot)
+		: renderTemplate('tpl-render-schedule-p');
 	let mine = latest
 		? archiveRows
 				.filter((x) => x.version_id === latest.id && x.user_id === me.id)
@@ -678,6 +764,7 @@ let chosen =
 				days: dates
 					.map((d) => {
 						let x = mine.find((r) => r.day === d);
+						const shift = latest.service_snapshot?.shifts.find(item => item.id === x?.shift);
 						let today = bishkekToday();
 						let isPast = d < today;
 						let isToday = !!x && d === today;
@@ -690,10 +777,10 @@ let chosen =
 							isToday: isToday ? 'is-today' : '',
 							isNext: isNext ? 'is-next' : '',
 							dateLabel: esc(label(d)),
-							shiftName: x ? esc(x.shift) : 'выходной',
+							shiftName: x ? esc(shift ? branchScheduling.shiftLabel(shift) : x.shift) : 'выходной',
 							markerLabel: marker ? ', ' + marker : '',
 							date: esc(label(d)),
-							shift: x ? esc(x.shift.toUpperCase()) : '—',
+							shift: x ? esc(shift?.label || x.shift.toUpperCase()) : '—',
 							marker: marker
 								? renderTemplate('tpl-render-schedule-span', {
 										marker: marker,
@@ -1073,8 +1160,9 @@ async function enter(profile) {
 		const route = portalRoute();
 		const daily = !(me.role === 'admin' && route.startsWith('admin/')) &&
 			route !== 'platform' && route !== 'organization';
-		await Promise.all([readPortalRevisions(), refresh({ initial: true, daily })]);
+		await Promise.all([readPortalRevisions(), readOperations().catch(() => null), refresh({ initial: true, daily })]);
 		if (epoch !== sessionEpoch) return;
+		if (currentOperations() && me.role === 'staff' && period()?.requests_open && !availabilityDirty) renderAvailability();
 		$('#sessionStatus').hidden = true;
 		$('#app').hidden = false;
 		startPortalSync();
@@ -1365,7 +1453,7 @@ $('#saveAvailability').onclick = run(async () => {
 	let rows = [];
 	document.querySelectorAll('.day').forEach((el) => {
 		let v = [...el.querySelectorAll('input:checked')].map((i) => i.value);
-		let c = v.includes('d')
+		let c = el.querySelector('select')?.value || (v.includes('d')
 			? 'day'
 			: v.includes('m') && v.includes('v')
 				? 'both'
@@ -1373,7 +1461,7 @@ $('#saveAvailability').onclick = run(async () => {
 					? 'morning'
 					: v.includes('v')
 						? 'evening'
-						: 'off';
+						: 'off');
 		if (c)
 			rows.push({
 				period_id: period().id,
@@ -1438,73 +1526,19 @@ $('#periodForm').onsubmit = run(async (e) => {
 });
 $('#generate').onclick = run(async () => {
 	if (editorLoading) return;
-	if (!period()) throw Error('Сначала создайте период.');
+	const periodId = period()?.id;
+	const epoch = sessionEpoch;
+	if (!periodId) throw Error('Сначала создайте период.');
+	await Promise.all([readStaffing(), readOperations()]);
+	if (epoch !== sessionEpoch || period()?.id !== periodId || editorLoading) return;
+	const operations = currentOperations();
+	if (!currentStaffing() && !operations) throw Error('Укажите потребность и типы смен в настройках филиала.');
 	if ((draftDirty || draftExists) && !confirm('Заменить текущий черновик новым?')) return;
-	let boundary = assigned.filter((x) => !dates.includes(x.day));
-	let best = [],
-		bestScore = Infinity;
-	for (let attempt = 0; attempt < 80; attempt++) {
-		let rows = [];
-		for (let d of dates) {
-			let t = target(d);
-			for (let s of ['у', 'в']) {
-				while (coverage(rows, d)[s === 'у' ? 'u' : 'v'] < t[s === 'у' ? 'u' : 'v']) {
-					let pool = profiles
-						.filter((p) => {
-							const shift = choice(p.id, d) === 'both' ? 'у/в' : s;
-							return (
-								p.role === 'staff' &&
-								eligible(p.id, d, shift, [...boundary, ...rows])
-							);
-						})
-						.sort((a, b) => {
-							let ca = rows.filter((x) => x.user_id === a.id).length;
-							let cb = rows.filter((x) => x.user_id === b.id).length;
-							let fa = dates.filter((day) => allows(choice(a.id, day), s)).length;
-							let fb = dates.filter((day) => allows(choice(b.id, day), s)).length;
-							return ca - cb || fa - fb || Math.random() - 0.5;
-						});
-					if (!pool.length) break;
-					const shift = choice(pool[0].id, d) === 'both' ? 'у/в' : s;
-					rows.push({
-						user_id: pool[0].id,
-						day: d,
-						shift,
-					});
-				}
-			}
-			let c = coverage(rows, d);
-			if (c.u < t.u || c.v < t.v) {
-				let ss = c.u < t.u && c.v < t.v ? ['д', 'у/в'] : [];
-				for (let s of ss) {
-					while (coverage(rows, d).u < t.u && coverage(rows, d).v < t.v) {
-						let p = profiles.find(
-							(p) =>
-								p.role === 'staff' && eligible(p.id, d, s, [...boundary, ...rows]),
-						);
-						if (!p) break;
-						rows.push({
-							user_id: p.id,
-							day: d,
-							shift: s,
-						});
-					}
-				}
-			}
-		}
-		let score =
-			dates.reduce((n, d) => {
-				let c = coverage(rows, d),
-					t = target(d);
-				return n + Math.max(0, t.u - c.u) + Math.max(0, t.v - c.v);
-			}, 0) *
-				100 +
-			rows.filter((x) => x.shift === 'у/в').length;
-		if (score < bestScore) {
-			bestScore = score;
-			best = rows;
-		}
+	const planning = operations ?? branchScheduling.configuration(true);
+	if (!planning.shifts.some(shift => shift.active) || !planning.intervals.length) {
+		throw Error('Добавьте рабочие интервалы и активные типы смен.');
 	}
+	const best = branchScheduling.plan(planningInput(planning));
 	draftBaseVersion = versions.find((v) => v.period_id === period()?.id)?.id ?? null;
 	draft = best;
 	draftDirty = true;
@@ -1569,6 +1603,9 @@ $('#publish').onclick = run(async () => {
 		if (!confirm('Повторить предыдущую попытку с тем же графиком?')) return;
 	} else {
 		if (!draft.length) throw Error('Сначала составьте черновик.');
+		const epoch = sessionEpoch;
+		const [settings] = await Promise.all([readStaffing(), readOperations()]);
+		if (epoch !== sessionEpoch || period()?.id !== p.id || publishing || editorLoading) return;
 		const warnings = issues(draft);
 		if (warnings.length && !confirm(`Есть предупреждения (${warnings.length}). Всё равно опубликовать?`))
 			return;
@@ -1579,6 +1616,7 @@ $('#publish').onclick = run(async () => {
 			p_rows: draft.map(({ user_id, day, shift }) => ({ user_id, day, shift })),
 			p_expected_version: draftBaseVersion,
 			p_request_id: crypto.randomUUID(),
+			p_staffing_revision: settings.revision,
 		};
 		localStorage.setItem(key, JSON.stringify(request));
 	}
@@ -1723,7 +1761,7 @@ function dailyScheduleReader() {
 	};
 	return {
 		version: (id) => once('version:' + id, () =>
-			db.from('schedule_versions').select('id').eq('period_id', id).order('id', { ascending: false }).limit(1)),
+			db.from('schedule_versions').select('id,service_snapshot').eq('period_id', id).order('id', { ascending: false }).limit(1)),
 		roster: (id, day) => once('roster:' + id + ':' + day, () =>
 			db.from('assignments').select('user_id,shift').eq('version_id', id).eq('day', day)),
 	};
@@ -1809,7 +1847,7 @@ $('#taskForm').onsubmit = run(async (e) => {
 				a.version_id === v.id &&
 				a.day === day &&
 				a.user_id === uid &&
-				(shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д']).includes(a.shift),
+				shiftCovers(v.service_snapshot, a.shift, shift),
 		)
 	)
 		throw Error('У сотрудника нет выбранной смены в опубликованном графике');
@@ -1836,7 +1874,6 @@ function updateTaskEmployees() {
 
 	// Берём только последнюю опубликованную версию выбранного периода.
 	const version = versions.find((v) => v.period_id === period()?.id);
-	const matchingShifts = shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д'];
 	const employees = profiles.filter(
 		(person) =>
 			person.role === 'staff' &&
@@ -1845,7 +1882,7 @@ function updateTaskEmployees() {
 					assignment.version_id === version?.id &&
 					assignment.user_id === person.id &&
 					assignment.day === date &&
-					matchingShifts.includes(assignment.shift),
+					shiftCovers(version?.service_snapshot, assignment.shift, shift),
 			),
 	);
 	if (!employees.length) {
@@ -2040,6 +2077,30 @@ if (taskForm) {
 			}
 			const personName = (id) =>
 				profiles.find((person) => person.id === id)?.name || 'Сотрудник';
+			const configuration = versions[0]?.service_snapshot;
+			if (configuration) {
+				content.innerHTML = configuration.shifts.map(shift => {
+					const members = roster.filter(person => person.shift === shift.id);
+					if (!members.length) return '';
+					return renderTemplate('tpl-full-shift-block-div', {
+						heading: esc(branchScheduling.shiftLabel(shift)),
+						employees: members.map(person => {
+							const assignments = configuration.intervals.filter(interval => shift.intervals.includes(interval.id))
+								.map(interval => {
+									const zone = zones.find(row => row.user_id === person.user_id && row.shift === interval.id);
+									const definition = configuration.zones.find(item => (item.code ?? item.id) === zone?.zone_code);
+									const legacy = Array.isArray(zone?.zone_definitions) ? zone.zone_definitions[0] : zone?.zone_definitions;
+									return interval.name + ': ' + (definition ? definition.name + ' · ' + definition.items.join(', ') :
+										legacy ? legacy.title + ' · ' + legacy.tables_label : 'зона не назначена');
+								});
+							return renderTemplate('tpl-full-shift-block-li', {
+								name: esc(personName(person.user_id)), zone: esc(assignments.join(' · ')),
+							});
+						}).join(''),
+					});
+				}).join('') || 'На сегодня смен нет.';
+				return;
+			}
 			const eligible = (shift) =>
 				shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д'];
 			function zoneText(userId, shift) {
