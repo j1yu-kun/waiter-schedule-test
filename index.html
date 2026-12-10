@@ -2,7 +2,7 @@
 <html lang="ru">
 	<head>
 		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 		<title>Детский Сад</title>
 		<link rel="stylesheet" href="style.css" />
 	</head>
@@ -40,7 +40,13 @@
 				</div>
 			</div>
 		</header>
+		<nav id="portalNavigation" aria-label="Основная навигация" hidden></nav>
 		<main>
+			<nav id="portalBreadcrumbs" aria-label="Путь к разделу" hidden></nav>
+			<section id="portalMore" class="card" hidden>
+				<h1>Ещё</h1>
+				<nav id="portalSecondary" aria-label="Дополнительные разделы"></nav>
+			</section>
 			<div id="status" class="toast" role="status" aria-live="polite" hidden=""></div>
 			<!-- Авторизация и регистрация. Доступ подтверждает администратор. -->
 			<section id="workspaceLanding" class="card narrow" hidden>
@@ -80,7 +86,6 @@
 					<div id="workspaceFields" hidden>
 						<label>Фамилия<input id="registerSurname" maxlength="60" autocomplete="family-name"></label>
 						<label>Имя<input id="registerGivenName" maxlength="60" autocomplete="given-name"></label>
-						<label>Отчество <span class="hint">(необязательно)</span><input id="registerPatronymic" maxlength="60" autocomplete="additional-name"></label>
 						<label>Пол<select id="registerGender"><option value="">Выберите</option><option value="м">Мужской</option><option value="ж">Женский</option></select></label>
 						<label>Телефон <span class="hint">(необязательно)</span><input id="registerPhone" type="tel" placeholder="+996" autocomplete="tel"></label>
 						<label>Филиал<select id="registerBranch"></select></label>
@@ -207,6 +212,7 @@
 							</section>
 							<section id="tasksCard" class="card" hidden="">
 								<h2>Задачи на сегодня</h2>
+								<p id="taskProgress" class="hint"></p>
 								<div id="taskList"></div>
 							</section>
 						</div>
@@ -318,10 +324,10 @@
                     </div>
                     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
 						<nav id="branchSettingsNav" class="branch-settings-nav" aria-label="Настройки филиала">
-    <button type="button" data-settings-section="shifts">Рабочие смены</button>
-    <button type="button" data-settings-section="staffing">Потребность в сотрудниках</button>
-    <button type="button" data-settings-section="rules">Правила графика</button>
-    <button type="button" data-settings-section="zones">Распределение зон</button>
+    <button type="button" data-settings-section="shifts" disabled>Рабочие смены</button>
+    <button type="button" data-settings-section="staffing" disabled>Потребность в сотрудниках</button>
+    <button type="button" data-settings-section="rules" disabled>Правила графика</button>
+    <button type="button" data-settings-section="zones" disabled>Распределение зон</button>
 </nav>
 <section id="branchOperations" class="card" hidden>
 							<h2>Смены, правила и планировка</h2>
@@ -705,34 +711,6 @@
 										</form>
 									</dialog>
 								</section>
-							</div>
-						</details>
-						<details class="accordion card" id="manualTasksAccordion">
-							<summary>Дополнительная задача</summary>
-							<div class="accordion-body">
-								<p>Назначьте разовую задачу сотруднику выбранной смены.</p>
-								<form id="taskForm" class="row">
-									<label>
-										Дата
-										<input type="date" id="taskDate" required="" />
-									</label>
-									<label>
-										Смена
-										<select id="taskShift">
-											<option value="morning">Утро</option>
-											<option value="evening">Вечер</option>
-										</select>
-									</label>
-									<label>
-										Сотрудник
-										<select id="taskUser" required=""></select>
-									</label>
-									<label>
-										Задача
-										<input id="taskTitle" maxlength="200" required="" />
-									</label>
-									<button>Добавить</button>
-								</form>
 							</div>
 						</details>
 						<details class="accordion card" id="historyAccordion" open="">

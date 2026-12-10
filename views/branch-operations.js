@@ -184,6 +184,24 @@
 		summary.textContent = title;
 		const body = document.createElement('div');
 		body.className = 'accordion-body';
+		const isScheme = items === configuration.schemes;
+		const filterRows = [];
+		if (isScheme && items.length) {
+			const label = document.createElement('label');
+			label.textContent = 'Количество официантов';
+			const size = document.createElement('select');
+			size.add(new Option('Все схемы', ''));
+			const counts = [...new Set(items.map(item => item.zones.length).filter(Boolean))].sort((a, b) => a - b);
+			for (const count of counts) size.add(new Option(String(count), String(count)));
+			if (!counts.includes(Number(crewFilter))) crewFilter = '';
+			size.value = crewFilter;
+			size.onchange = () => {
+				crewFilter = size.value;
+				for (const filter of filterRows) filter();
+			};
+			label.append(size);
+			body.append(label);
+		}
 		if (!items.length) {
 			const empty = document.createElement('p');
 			empty.textContent = 'Записей пока нет.';
@@ -193,14 +211,28 @@
 			const row = document.createElement('fieldset');
 			const legend = document.createElement('legend');
 			if (title === 'Схемы распределения') {
-				const schemeName = () => 'Схема · официантов: ' + item.zones.length;
-				legend.textContent = schemeName();
-				row.addEventListener('change', () => { legend.textContent = schemeName(); });
+				const caption = document.createElement('p');
+				function describeScheme() {
+					legend.textContent = 'Официантов: ' + item.zones.length;
+					caption.textContent = item.zones.map(zoneId => {
+						const zone = configuration.zones.find(entry => entry.id === zoneId);
+						return zone ? [zone.name, zone.items.join(', ')].filter(Boolean).join(' · ') : '';
+					}).filter(Boolean).join(' → ');
+				}
+				const filter = () => {
+					row.hidden = Boolean(crewFilter && item.zones.length && String(item.zones.length) !== crewFilter);
+				};
+				filterRows.push(filter);
+				filter();
+				describeScheme();
+				row.append(legend, caption);
+				row.addEventListener('change', describeScheme);
 			} else legend.textContent = item.name || 'Запись ' + (index + 1);
 			const controls = document.createElement('div');
 			controls.className = 'operations-fields';
 			controls.append(...fields(item));
-			row.append(legend, controls);
+			if (!legend.parentElement) row.append(legend);
+			row.append(controls);
 			const actions = document.createElement('div');
 			actions.className = 'staffing-actions';
 			if (orderable && index > 0) actions.append(button('Выше', () => {
@@ -231,7 +263,8 @@
 		return disclosure;
 	}
 
-	const openSections = new Set(['Рабочие смены']);
+	const openSections = new Set(['Рабочие смены', 'Схемы распределения']);
+	let crewFilter = '';
 	let peakWeekdays = new Set([6, 7]);
 	function customRequirements(interval) {
 		const groups = ['Обычные дни', 'Дни повышенной нагрузки'];
@@ -325,7 +358,10 @@
 				remember(); render();
 			}));
 		}
-		const zonesSection = [section('Пространства обслуживания', spaces, item => [
+		const zonesSection = [section('Схемы распределения', schemes, item => [
+				field('Интервал схемы', item, 'interval', 'select', named(intervals)),
+				checklist('Зоны в порядке ротации', item, 'zones', named(zones)),
+			], () => ({ interval: '', zones: [] })), section('Залы и сезонные площадки', spaces, item => [
 				field('Название пространства', item, 'name'),
 				field('Столы и участки через запятую', item, 'items', 'list'),
 				field('Сезонное пространство', item, 'seasonal', 'checkbox'),
@@ -336,10 +372,6 @@
 				field('Название зоны', item, 'name'), field('Пространство зоны', item, 'space', 'select', named(spaces)),
 				field('Участки зоны через запятую', item, 'items', 'list'),
 			], () => ({ id: id('z-'), name: '', space: '', items: [] })),
-			section('Схемы распределения', schemes, item => [
-				field('Интервал схемы', item, 'interval', 'select', named(intervals)),
-				checklist('Зоны схемы · по одной на сотрудника', item, 'zones', named(zones)),
-			], () => ({ interval: '', zones: [] })),
 		];
 		if (sectionName === 'staffing') {
 			host.hidden = !usesCustomStaffing();
@@ -388,6 +420,7 @@
 	}
 
 	const navigation = $('#branchSettingsNav');
+	for (const control of navigation.querySelectorAll('button')) control.disabled = false;
 	function showSection(name) {
 		sectionName = name;
 		for (const control of navigation.querySelectorAll('button')) {

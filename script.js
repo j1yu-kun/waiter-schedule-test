@@ -879,6 +879,7 @@ function displayLogin(message) {
 function stopSession(message) {
 	activeBranch=tenantUser=tenantRole=''; supportReady=false;
 	resolvedWorkspaceSlug = '';
+	resetPortalNavigation();
 	tenantData = null;
 	$('#managementView').hidden = true;
 	$('#managementView').replaceChildren();
@@ -1289,7 +1290,7 @@ $('#registerForm').onsubmit = run(async (e) => {
 	const workspaceApplication = slug ? {
 		slug, branch_id: $('#registerBranch').value,
 		surname: $('#registerSurname').value.trim(), given_name: $('#registerGivenName').value.trim(),
-		patronymic: $('#registerPatronymic').value.trim(), gender: $('#registerGender').value,
+		patronymic: '', gender: $('#registerGender').value,
 		phone: formattedPortalPhone($('#registerPhone').value),
 	} : null;
 	if (workspaceApplication && tenantUser) {
@@ -1478,11 +1479,10 @@ $('#periodSelect').onchange = run(async () => {
 	}
 	rememberPeriod();
 	await loadPeriod({ daily: false });
-	if (visibleAdminView('tasks')) syncTaskEditorDate();
 	selectedPeriod = $('#periodSelect').value;
 });
 window.addEventListener('beforeunload', (e) => {
-	if (draftDirty && !storeLocalDraft()) {
+	if ((draftDirty && !storeLocalDraft()) || $('#managementView').querySelector('form[data-unsaved]')) {
 		e.preventDefault();
 		e.returnValue = '';
 	}
@@ -1814,23 +1814,6 @@ function taskGroups(tasks, prefix, editable = false, snapshot) {
 		})
 		.join('');
 }
-function syncTaskEditorDate() {
-	if (visibleAdminView('tasks')) {
-		const p = period();
-		if (
-			p &&
-			(!$('#taskDate').value ||
-				$('#taskDate').value < p.start_date ||
-				$('#taskDate').value > p.end_date)
-		)
-			$('#taskDate').value =
-				bishkekToday() >= p.start_date && bishkekToday() <= p.end_date
-					? bishkekToday()
-					: p.start_date;
-		updateTaskEmployees();
-		$('#adminTaskList').replaceChildren();
-	}
-}
 // One snapshot for concurrent reads of the cards on the home screen.
 function dailyScheduleReader() {
 	const reads = new Map();
@@ -1845,7 +1828,7 @@ function dailyScheduleReader() {
 			db.from('assignments').select('user_id,shift').eq('version_id', id).eq('day', day)),
 	};
 }
-async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader() } = {}) {
+async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	const token = ++tasksRequest;
 	const card = $('#tasksCard'),
 		list = $('#taskList');
@@ -1868,6 +1851,7 @@ async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader()
 				return taskGroups(group, prefix + (day === dates[0] ? '' : day), true, group[0].service_snapshot);
 			}).join('');
 		const mine = rows.filter(task => task.user_id === me.id);
+		$('#taskProgress').textContent = mine.length ? 'Выполнено ' + mine.filter(task => task.done).length + ' из ' + mine.length : '';
 		const colleagues = rows.filter(task => task.user_id !== me.id);
 		list.innerHTML = renderTemplate('tpl-load-tasks-h3', {
 			myTasks: renderStaffGroups(mine, 'mine'),
@@ -1899,7 +1883,7 @@ async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader()
 		restoreDisclosures(list);
 		return;
 	}
-	if (!preserveEditor) syncTaskEditorDate();
+	$('#taskProgress').textContent = '';
 	const today = bishkekToday();
 	const p = periods.find((p) => p.start_date <= today && p.end_date >= today);
 	card.hidden = false;
@@ -1913,93 +1897,16 @@ async function loadTasks({ preserveEditor = false, daily = dailyScheduleReader()
 		list.textContent = 'График на сегодня ещё не опубликован.';
 		return;
 	}
-	const [tasks, metadata] = await Promise.all([
-		db.from('task_items').select('id,day,shift,title,user_id,done,description')
-			.eq('version_id', latest[0].id).eq('day', today),
-		db.rpc('manager_task_assignments', { p_version: latest[0].id, p_day: today }),
-	]);
+	const tasks = await db.from('task_items').select('id,day,shift,title,user_id,done,description')
+		.eq('version_id', latest[0].id).eq('day', today);
 	if (token !== tasksRequest) return;
 	// Запоминаем действия в раскрывающихся списках, сделанные во время запроса.
 	rememberDisclosures(list);
-	const sources = new Map((check(metadata) ?? []).map(item => [String(item.id), item]));
-	list.innerHTML = taskGroups(check(tasks).map(task => {
-		const assignment = sources.get(String(task.id));
-		return { ...task, assignmentSource: assignment?.source, assignmentIssue: assignment?.issue };
-	}), 'admin', false, latest[0].service_snapshot);
+	list.innerHTML = taskGroups(check(tasks), 'admin', false, latest[0].service_snapshot);
 	restoreDisclosures(list);
 }
-$('#taskForm').onsubmit = run(async (e) => {
-	e.preventDefault();
-	const v = versions.find((v) => v.period_id === period()?.id);
-	const day = $('#taskDate').value,
-		uid = $('#taskUser').value,
-		shift = $('#taskShift').value;
-	if (
-		!v ||
-		!assigned.some(
-			(a) =>
-				a.version_id === v.id &&
-				a.day === day &&
-				a.user_id === uid &&
-				shiftCovers(v.service_snapshot, a.shift, shift),
-		)
-	)
-		throw Error('У сотрудника нет выбранной смены в опубликованном графике');
-	check(
-		await db.rpc('manage_task', {
-			p_version: v.id, p_task: null, p_day: day, p_shift: shift,
-			p_member: uid, p_title: $('#taskTitle').value.trim(), p_description: '',
-			p_expected_member: null,
-		}),
-	);
-	$('#taskTitle').value = '';
-	await loadTasks();
-	document.dispatchEvent(new Event('portal:tasks-changed'));
-	notice('Задача добавлена');
-});
-/* Список исполнителей ручной задачи ограничен выбранной датой и сменой. */
-function updateTaskEmployees() {
-	const date = $('#taskDate').value;
-	const shift = $('#taskShift').value;
-	const select = $('#taskUser');
-	const selectedUser = select.value;
-
-	// Берём только последнюю опубликованную версию выбранного периода.
-	const version = versions.find((v) => v.period_id === period()?.id);
-	const employees = profiles.filter(
-		(person) =>
-			person.role === 'staff' &&
-			assigned.some(
-				(assignment) =>
-					assignment.version_id === version?.id &&
-					assignment.user_id === person.id &&
-					assignment.day === date &&
-					shiftCovers(version?.service_snapshot, assignment.shift, shift),
-			),
-	);
-	if (!employees.length) {
-		select.innerHTML = renderTemplate('tpl-update-task-employees-option');
-		return;
-	}
-	select.innerHTML = employees
-		.map((person) =>
-			renderTemplate('tpl-update-task-employees-option-2', {
-				userId: esc(person.id),
-				name: esc(person.name),
-			}),
-		)
-		.join('');
-
-	// Сохраняем выбор, если сотрудник есть и в новом списке.
-	if (employees.some((person) => person.id === selectedUser)) {
-		select.value = selectedUser;
-	}
-}
-$('#taskDate').addEventListener('change', updateTaskEmployees);
-$('#taskShift').addEventListener('change', updateTaskEmployees);
 // Запуск распределения для уже опубликованного графика.
-const taskForm = document.querySelector('#taskForm');
-if (taskForm) {
+{
 	const button = document.querySelector('#generateTasks');
 	button.onclick = run(async () => {
 		const selected = period();

@@ -1459,3 +1459,104 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 	outline: 2px solid currentColor;
 	outline-offset: -2px;
 }
+
+/* Shared navigation and management components. */
+:root {
+	--portal-surface: #fff;
+	--portal-active: #e2f0e5;
+	--portal-green: #174532;
+	--portal-border: #d9e4dc;
+	--portal-space: 12px;
+	--portal-radius: 10px;
+	--portal-rail-width: 174px;
+	--portal-mobile-nav: 66px;
+}
+#portalNavigation[hidden], #portalBreadcrumbs[hidden], #portalMore[hidden] { display: none; }
+#portalNavigation, #portalSecondary { display: flex; gap: 4px; }
+#portalNavigation a, #portalSecondary a {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 8px;
+	border-radius: var(--portal-radius);
+	color: var(--portal-green);
+	text-decoration: none;
+	font-weight: 600;
+}
+#portalNavigation a[aria-current], #portalSecondary a[aria-current], .management-tile:hover { background: var(--portal-active); }
+#portalNavigation svg, #portalSecondary svg {
+	width: 22px;
+	height: 22px;
+	flex-shrink: 0;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.8;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+#portalBreadcrumbs { display: flex; align-items: center; gap: var(--portal-space); flex-wrap: wrap; margin-bottom: var(--portal-space); }
+#portalBreadcrumbs:empty { display: none; }
+#portalBreadcrumbs a { color: var(--portal-green); }
+#portalSecondary { flex-wrap: wrap; }
+.portal-shell #app > .hero, .portal-shell #app > .main-tabs { display: none; }
+.portal-shell #app:not([hidden]) { display: block; }
+.portal-shell .dashboard-grid { display: block; }
+.portal-shell .dashboard-left { display: grid; gap: var(--portal-space); }
+.portal-shell #dashboard[data-screen="home"] #schedule,
+.portal-shell #dashboard[data-screen="tasks"] #schedule,
+.portal-shell #dashboard[data-screen="tasks"] .today-card,
+.portal-shell #dashboard[data-screen="tasks"] #myShiftsCard,
+.portal-shell #dashboard[data-screen="tasks"] #availability,
+.portal-shell #dashboard[data-screen="home"] #myShiftsCard,
+.portal-shell #dashboard[data-screen="schedule"] .today-card,
+.portal-shell #dashboard[data-screen="schedule"] #tasksCard { display: none; }
+.portal-shell #dashboard[data-screen="schedule"] #myShiftsCard:not([hidden]) { margin-bottom: var(--portal-space); }
+.portal-shell #dashboard[data-screen="schedule"] .availability-card { margin-bottom: var(--portal-space); }
+.portal-shell .schedule-scroll { overflow-x: auto; }
+#taskProgress:empty { display: none; }
+.management-tiles, .branch-cards { display: grid; gap: var(--portal-space); grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.management-tile {
+	display: grid;
+	gap: 4px;
+	padding: var(--portal-space);
+	color: var(--portal-green);
+	border: 1px solid var(--portal-border);
+	border-radius: var(--portal-radius);
+	text-decoration: none;
+}
+.management-tile span { font-size: .875rem; }
+.management-tile img { object-fit: contain; }
+.management-detail .venue-hours-form { display: grid; gap: var(--portal-space); grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr)); }
+.venue-hours-form .weekday-switches, .venue-hours-form [role="status"] { grid-column: 1 / -1; }
+.weekday-switches { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; padding-inline: 4px; min-width: 0; }
+.weekday-switches label { text-align: center; font-size: .8rem; }
+.weekday-switches input { margin: 0 auto; accent-color: var(--portal-green); }
+.management-detail .venue-hours-form > label { min-width: 0; margin: 0; }
+.management-detail .venue-hours-form input:not([type=checkbox]) { min-width: 0; width: 100%; }
+@media (min-width: 768px) {
+	.portal-shell main { max-width: none; margin-inline: calc(var(--portal-rail-width) + 24px) 12px; }
+	#portalNavigation {
+		position: fixed;
+		inset: 112px auto 0 12px;
+		width: var(--portal-rail-width);
+		flex-direction: column;
+		align-items: stretch;
+		overflow: auto;
+	}
+}
+@media (max-width: 767px) {
+	.portal-shell main { padding-bottom: calc(var(--portal-mobile-nav) + env(safe-area-inset-bottom) + 16px); }
+	#portalNavigation {
+		position: fixed;
+		inset: auto 0 0;
+		z-index: 12;
+		justify-content: space-evenly;
+		padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+		min-height: var(--portal-mobile-nav);
+		background: var(--portal-surface);
+		border-top: 1px solid var(--portal-border);
+	}
+	#portalNavigation a { flex: 1; min-width: 0; justify-content: center; flex-direction: column; gap: 3px; font-size: .75rem; text-align: center; }
+	.portal-shell .toast { bottom: calc(var(--portal-mobile-nav) + env(safe-area-inset-bottom) + 12px); }
+}

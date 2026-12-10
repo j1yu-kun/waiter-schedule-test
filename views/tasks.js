@@ -680,7 +680,7 @@
 	}
 
 	function showRules() {
-		const minimum = configuration.task_policy?.minimum ?? (isB4Branch() ? 1 : 0);
+		const minimum = configuration?.task_policy?.minimum ?? (isB4Branch() ? 1 : 0);
 		content.innerHTML = '<h3>Правила распределения</h3><form class="row">' +
 			'<label>Минимум задач на сотрудника в день<input name="minimum" type="number" min="0" max="999" required value="' +
 			minimum + '"></label>' + action('Сохранить правила') + '</form>';
@@ -731,6 +731,9 @@
 				: shiftCovers(version.service_snapshot, entry.shift, shift))
 				.map(entry => option(entry.user_id, person(entry.user_id), member)).join('');
 		const editable = selected >= bishkekToday();
+		const shifts = version.service_snapshot?.shifts?.filter(shift => shift.active) ?? [
+			{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' },
+		];
 		const minimum = configuration.task_policy?.minimum ?? (isB4Branch() ? 1 : 0);
 		const load = new Map(roster.map(entry => [entry.user_id, 0]));
 		for (const row of rows) {
@@ -740,11 +743,11 @@
 		const deficit = belowMinimum.length ? '<p>Минимум задач (' + minimum + ') не достигнут: ' +
 			belowMinimum.map(([id, count]) => esc(person(id) + ' ' + count + '/' + minimum)).join(', ') +
 			'. Проверьте число задач, условия шаблонов и закреплённые назначения.</p>' : '';
-		body.innerHTML = deficit + (editable && version.service_snapshot?.shifts?.some(shift => shift.active) ? '<details><summary>Разовая задача</summary>' +
+		body.innerHTML = deficit + (editable && shifts.length ? '<details><summary>Разовая задача</summary>' +
 			'<form class="task-config-form" data-one-off><label>Название<input name="title" required maxlength="200"></label>' +
 			'<label>Описание<textarea name="description" maxlength="3000" rows="2"></textarea></label>' +
 			'<div class="row"><label>Тип смены<select name="shift">' +
-			(version.service_snapshot?.shifts ?? []).filter(shift => shift.active).map(shift => option(shift.id,shift.name)).join('') +
+			shifts.map(shift => option(shift.id,shift.name)).join('') +
 			'</select></label><label>Исполнители<select name="member" multiple></select></label></div>' + action('Добавить задачу') +
 			'</form></details><button type="button" class="secondary" data-generate>Добавить задачи из шаблонов</button>' : '') +
 			(rows.map(row => '<article class="task-condition"><h4>' + esc(row.title) + '</h4><p>' +
@@ -764,7 +767,11 @@
 			p_description: null, p_member: null, p_expected_member: null, ...params,
 		})));
 		if (oneOff) {
-			const update = () => { oneOff.elements.member.innerHTML = available('type:' + oneOff.elements.shift.value, null, false); };
+			const update = () => {
+				const shift = oneOff.elements.shift.value;
+				const assignmentShift = ['morning', 'evening'].includes(shift) ? shift : 'type:' + shift;
+				oneOff.elements.member.innerHTML = available(assignmentShift, null, false);
+			};
 			oneOff.elements.shift.onchange = update;
 			update();
 			oneOff.onsubmit = event => {
@@ -811,12 +818,15 @@
 				configuration = result.operations;
 				revision = result.revision;
 			}
-			host.hidden = !configuration;
-			$('#manualTasksAccordion').hidden = Boolean(configuration);
+			host.hidden = false;
 			$('#historyAccordion').hidden = Boolean(configuration);
 			$('#catalogAccordion').hidden = Boolean(configuration) && !isB4Branch();
-			if (!configuration) return;
-			buttons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.taskSection === section)));
+			if (!configuration && ['templates', 'rules'].includes(section)) section = 'today';
+			buttons.forEach(button => {
+				const name = button.dataset.taskSection;
+				button.hidden = !configuration && ['templates', 'rules'].includes(name);
+				button.setAttribute('aria-pressed', String(name === section));
+			});
 			if (section === 'templates') showTemplates();
 			else if (section === 'rules') showRules();
 			else if (section === 'history') await showHistory(token);
