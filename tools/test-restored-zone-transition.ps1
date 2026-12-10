@@ -59,13 +59,31 @@ try {
   docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $query
   if ($LASTEXITCODE) { throw 'Could not verify local restored catalog' }
   $fingerprint=@'
-select 'zones',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text),''))
-  from (select to_jsonb(z)-'logical_id' j from public.zone_definitions z) rows
-union all select 'assignments',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text),''))
+select 'zones',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text collate "C"),''))
+  from (select to_jsonb(z)-array['logical_id','department_id'] j from public.zone_definitions z) rows
+union all select 'assignments',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text collate "C"),''))
   from (select to_jsonb(z)-array['manual_override','source_recorded','assignment_source'] j from public.zone_assignments z) rows
-union all select 'tasks',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text),''))
-  from (select to_jsonb(t)-array['description','policy_rule','slot','assignment_mode','assignment_issue','manual_group_id'] j from public.task_items t) rows;
+union all select 'tasks',count(*),md5(coalesce(string_agg(j::text,E'\n' order by j::text collate "C"),''))
+  from (select to_jsonb(t)-array['description','policy_rule','slot','assignment_mode','assignment_issue','manual_group_id','completed_at'] j from public.task_items t) rows
+union all select 'accounts',count(*),md5(coalesce(string_agg(id::text,E'\n' order by id),'')) from auth.users
+union all select r.kind,count(*),md5(coalesce(string_agg(r.j::text,E'\n' order by r.j::text collate "C"),'')) from (
+  select 'memberships' kind,to_jsonb(m)-array['department_id','job_title'] j from public.branch_members m
+  union all select 'profiles',to_jsonb(p) from public.profiles p
+  union all select 'periods',to_jsonb(p)-'department_id' from public.periods p
+  union all select 'versions',to_jsonb(v)-array['period_settings_revision','venue_closed'] from public.schedule_versions v
+  union all select 'preferences',to_jsonb(a) from public.availability a
+  union all select 'shifts',to_jsonb(a) from public.assignments a
+  union all select 'branch_settings',to_jsonb(s) from public.branch_settings_versions s
+) r group by r.kind order by 1;
 '@
+  $stage11Applied=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c "select to_regprocedure('public.manager_task_assignments(bigint,date)') is not null"
+  if ($LASTEXITCODE) { throw 'Could not identify restored stage 11 baseline' }
+
+    $foundationFingerprint=$fingerprint.Replace("-array['logical_id','department_id']", "-'department_id'").
+      Replace("-array['manual_override','source_recorded','assignment_source']", "").
+      Replace("-array['description','policy_rule','slot','assignment_mode','assignment_issue','manual_group_id','completed_at']", "-'completed_at'").
+      Replace("union all select 'profiles',", "union all select 'task_assignment_history',to_jsonb(h) from public.task_assignment_history h union all select 'zone_assignment_history',to_jsonb(h) from public.zone_assignment_history h union all select 'profiles',")
+
   $before=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $fingerprint
   if ($LASTEXITCODE) { throw 'Could not fingerprint restored historical records' }
   $sentinels=@{
@@ -74,8 +92,13 @@ union all select 'tasks',count(*),md5(coalesce(string_agg(j::text,E'\n' order by
     '20261209020000'="to_regprocedure('public.assign_service_zone(bigint,date,text,uuid,text,text,uuid)') is not null"
     '20261209030000'="to_regprocedure('public.validate_configured_schedule()') is not null"
   }
-  foreach ($migration in (Get-ChildItem supabase/migrations -Filter '20261209*.sql' | Sort-Object Name)) {
+  foreach ($migration in (Get-ChildItem supabase/migrations -Filter '*.sql' | Where-Object { $_.Name -match '^202612(09|10)' } | Sort-Object Name)) {
     $ver=$migration.Name.Substring(0,14)
+    if ($stage11Applied -eq 't' -and $ver.StartsWith('20261209')) { continue }
+    if ($ver -eq '20261210000000') {
+      $foundationBefore=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $foundationFingerprint
+      if ($LASTEXITCODE) { throw 'Could not fingerprint stage 11 provenance and history' }
+    }
     if ($sentinels.ContainsKey($ver)) {
       $exists=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c ('select '+$sentinels[$ver])
       if ($LASTEXITCODE) { throw 'Could not check restored migration markers' }
@@ -88,6 +111,21 @@ union all select 'tasks',count(*),md5(coalesce(string_agg(j::text,E'\n' order by
   }
   $after=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $fingerprint
   if ($LASTEXITCODE -or ($before -join '|') -ne ($after -join '|')) { throw 'Historical data changed' }
+  $foundationAfter=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $foundationFingerprint
+  if ($LASTEXITCODE -or ($foundationBefore -join '|') -ne ($foundationAfter -join '|')) {
+    throw 'Stage 11 provenance or historical values changed'
+  }
+  Write-Output ('Unchanged stage 11 fingerprints: '+($foundationAfter -join '; '))
+  $departmentCheck=@'
+select case when exists(select from public.departments where branch_id='b4000000-0000-4000-8000-000000000004'
+ and legacy_default and name='Зал')
+ and not exists(select from public.periods p join public.departments d on d.id=p.department_id
+ where p.branch_id='b4000000-0000-4000-8000-000000000004' and not d.legacy_default)
+ then 'verified' else 'invalid' end;
+'@
+  $binding=docker.exe exec $container psql -h /tmp -U postgres -XqAt -v ON_ERROR_STOP=1 -c $departmentCheck
+  if ($LASTEXITCODE -or $binding -ne 'verified') { throw 'Could not verify B4 hall binding' }
+  Write-Output 'Verified B4 historical period binding to hall'
   Write-Output ('Unchanged history fingerprints: '+($after -join '; '))
   Get-Content -Raw -Encoding UTF8 -LiteralPath 'tests/zone-identity-transition.sql' |
     docker.exe exec -i $container psql -h /tmp -U postgres -Xq -v ON_ERROR_STOP=1 -f -

@@ -1443,3 +1443,19 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 	overflow-wrap: anywhere;
 }
 #configuredTasks [aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
+
+.branch-settings-nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .5rem;
+	margin-block: .75rem;
+}
+.branch-settings-nav button {
+	flex: 1 1 11rem;
+	white-space: normal;
+}
+.branch-settings-nav [aria-pressed=true] {
+	font-weight: 700;
+	outline: 2px solid currentColor;
+	outline-offset: -2px;
+}

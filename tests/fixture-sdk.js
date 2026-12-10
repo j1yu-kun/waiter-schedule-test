@@ -84,6 +84,12 @@ window.supabase = {
           branches: [branch, ...seeded ? [other] : [], ...custom.branch ? [custom.branch] : []].map(item => ({ ...item, role })),
         });
         if (name==='tenant_modules') return respond(name, ['schedule','tasks','zones']);
+        if (name==='staff_active_tasks') {
+          const closesAt = window.fixtureTaskClosesAt;
+          const tasks = !closesAt || Date.now() < closesAt ? configuredTasks : [];
+          return respond(name, tasks.filter(task => task.user_id === user?.id)
+            .map(task => ({ ...task, service_snapshot: version.service_snapshot })));
+        }
         if (name==='complete_task' && configuredTasks.length) {
           const task = configuredTasks.find(item => item.id === args.p_id && item.user_id === user?.id);
           if (!task || args.p_done !== true) return { data: null, error: new Error('Задача недоступна') };
@@ -150,6 +156,29 @@ window.supabase = {
         if (name==='branch_directory') return respond(name, people.slice(0, 2).map(p=>({...p,role:p.role==='admin'?'branch_admin':p.role})));
         if (['enter_support_branch', 'leave_support_branch'].includes(name)) return respond(name, null);
         if (['management_members', 'audit_platform_settings_read', 'management_modules'].includes(name)) return respond(name, []);
+        if (name==='manager_department_roster' || name==='branch_zone_catalog' || name==='branch_zone_transition_risks') return respond(name, []);
+        if (name==='venue_schedule_settings') return respond(name, stored('fixture:venue:' + args.p_branch, null));
+        if (name==='save_venue_schedule_settings') {
+          const revision = (args.p_expected || 0) + 1;
+          sessionStorage.setItem('fixture:venue:' + args.p_branch, JSON.stringify({ ...args.p_value, revision }));
+          return respond(name, revision);
+        }
+        if (name==='publish_department_schedule' && window.fixtureClosedSchedule) {
+          const settings = stored('fixture:period-settings:' + args.p_period, null);
+          if (args.p_rows.length || !settings?.settings.days[today]?.closed) {
+            return { error: { code: '22023', message: 'Пустой график можно опубликовать, только если все даты отмечены нерабочими.' } };
+          }
+          sessionStorage.setItem('fixture:closed-publication', 'true');
+          return respond(name, version.id);
+        }
+        if (name==='period_settings') return respond(name, stored('fixture:period-settings:' + args.p_period, null));
+        if (name==='save_period_settings') {
+          const revision = (args.p_expected || 0) + 1;
+          sessionStorage.setItem('fixture:period-settings:' + args.p_period,
+            JSON.stringify({ revision, settings: { overrides: args.p_settings, days: Object.fromEntries(
+              args.p_settings.dates.map(entry => [entry.day, entry.values])) } }));
+          return respond(name, revision);
+        }
         throw new Error('Unexpected RPC');
       },
       channel() {
@@ -187,10 +216,11 @@ window.supabase = {
         const rows = {
           profiles: people,
           periods: seeded ? [initialPeriod, pastPeriod] : [],
-          registration_requests: [], branch_revisions: [],
+          registration_requests: [], branch_revisions: [], departments: [],
           schedule_versions: newBranch ? (publication.published ? [publication.published] : []) :
-            window.fixtureShifts === 'unpublished' ? [] : [version],
-          assignments: newBranch ? publication.assignments ?? [] : window.fixtureShifts === 'empty' ? [] : crew,
+            window.fixtureShifts === 'unpublished' ? [] :
+              sessionStorage.getItem('fixture:closed-publication') ? [{ ...version, venue_closed: true }] : [version],
+          assignments: newBranch ? publication.assignments ?? [] : window.fixtureShifts === 'empty' || sessionStorage.getItem('fixture:closed-publication') ? [] : crew,
           schedule_drafts: [], availability: [], task_items: configuredTasks, task_templates: [],
           zone_assignments: publication.zones ?? [], zone_definitions: [], zone_assignment_history: [],
         }[table];

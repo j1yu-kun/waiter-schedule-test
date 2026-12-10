@@ -158,16 +158,19 @@ begin
   exception when insufficient_privilege then null; end;
   perform public.complete_task(assigned_task,true);
   perform public.complete_task(released_one_off,true);
+  assert (select completed_at is not null from public.task_items where id=assigned_task);
   begin perform public.save_task_configuration(revision,template,null); raise exception 'Staff changed a template';
   exception when insufficient_privilege then null; end;
   perform set_config('request.jwt.claims',jsonb_build_object('sub',admin_id,'session_id',admin_id)::text,true);
   revision:=public.save_task_configuration(revision,template||'{"active":false,"title":"Archived stock"}'::jsonb,null);
   roster:=jsonb_set(roster,'{0,user_id}',to_jsonb(worker_b));
   published:=public.publish_schedule_once(p,roster,published,gen_random_uuid(),revision);
-  assert (select user_id=worker_a and done and title='Closing stock' from public.task_items
+  assert (select user_id=worker_a and done and completed_at is not null and title='Closing stock' from public.task_items
     where version_id=published and origin_task_id=assigned_task);
   assert public.generate_tasks_for_version(published)=0;
   reset role;
+  assert (select closes_at=((day_today+1)+time '03:15') at time zone 'Asia/Bishkek'
+    from public.task_operating_window(published,day_today,worker_b));
   assert public.task_rule_applies('{"frequency":"weekly","weekdays":[1,3]}','2026-12-09');
   assert not public.task_rule_applies('{"frequency":"weekly","weekdays":[1,3]}','2026-12-10');
   assert public.task_rule_applies('{"frequency":"dates","dates":["2026-12-23"]}','2026-12-23');

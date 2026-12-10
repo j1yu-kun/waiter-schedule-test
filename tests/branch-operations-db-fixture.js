@@ -12,6 +12,9 @@ const functions = {
   enter_support_branch: "enter_support_branch((j->>'bid')::uuid)",
   tenant_modules: 'tenant_modules()',
   branch_directory: 'branch_directory()',
+  manager_department_roster: 'manager_department_roster()',
+  period_settings: "period_settings((j->>'p_period')::bigint)",
+  save_branch_staffing: "save_branch_staffing(j->'staffing_value',(j->>'expected_revision')::bigint)",
   get_branch_staffing: 'get_branch_staffing()',
   branch_operations: 'branch_operations()',
   branch_zone_catalog: 'branch_zone_catalog()',
@@ -28,8 +31,8 @@ const functions = {
   publish_schedule_once: "publish_schedule_once((j->>'p_period_id')::bigint,j->'p_rows',(j->>'p_expected_version')::bigint,(j->>'p_request_id')::uuid,(j->>'p_staffing_revision')::bigint)",
   assign_service_zone: "assign_service_zone((j->>'p_version')::bigint,(j->>'p_day')::date,j->>'p_interval',(j->>'p_member')::uuid,j->>'p_zone',j->>'p_previous',(j->>'p_occupant')::uuid)",
 };
-const sets = new Set(['tenant_modules', 'branch_directory', 'manager_task_assignments', 'manager_zone_assignments']);
-const tables = new Set(['periods', 'availability', 'schedule_versions', 'schedule_drafts', 'assignments',
+const sets = new Set(['tenant_modules', 'branch_directory', 'manager_department_roster', 'manager_task_assignments', 'manager_zone_assignments']);
+const tables = new Set(['departments', 'periods', 'availability', 'schedule_versions', 'schedule_drafts', 'assignments',
   'zone_assignments', 'branch_revisions', 'task_items', 'task_assignment_history', 'zone_assignment_history']);
 const literal = value => "'" + value.replaceAll("'", "''") + "'";
 

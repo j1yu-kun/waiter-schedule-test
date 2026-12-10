@@ -5,7 +5,7 @@
 	const reload = host.querySelector('[data-operations-reload]');
 	const b4 = 'b4000000-0000-4000-8000-000000000004';
 	let configuration, revision, key, busy = false;
-	let zoneCatalog = null, savedZones = [];
+	let zoneCatalog = null, savedZones = [], baseline, sectionName = 'shifts', staffingDraft = {};
 	const id = prefix => prefix + crypto.randomUUID().replaceAll('-', '');
 	const localKey = () => ['branch-operations', config.url, me?.id, activeBranch].join(':');
 	const named = items => items.map(item => [item.id, item.name]);
@@ -19,7 +19,7 @@
 	};
 
 	function remember() {
-		try { sessionStorage.setItem(key, JSON.stringify({ configuration, revision })); }
+		try { sessionStorage.setItem(key, JSON.stringify({ configuration, revision, baseline, staffingDraft })); }
 		catch { status.textContent = 'Браузер не сохранил черновик. Сохраните настройки перед перезагрузкой.'; }
 	}
 
@@ -45,6 +45,9 @@
 				type === 'list' ? input.value.split(',').map(x => x.trim()).filter(Boolean) : input.value;
 			remember();
 		});
+		if (name === 'items' && configuration.spaces.includes(object)) {
+			input.addEventListener('change', () => { if (importMatchingZones()) render(); });
+		}
 		if (type === 'checkbox') label.prepend(input);
 		else label.append(input);
 		return label;
@@ -64,7 +67,10 @@
 			order.replaceChildren(...object.zones.map((zone, index) => {
 				const row = document.createElement('li');
 				const label = options.find(([value]) => value === zone)?.[1] || zone;
-				row.append(label, ' ');
+				row.append(label);
+				const tables = configuration.zones.find(item => item.id === zone)?.items;
+				if (tables?.length) row.append(' · ' + tables.join(', '));
+				row.append(' ');
 				if (index > 0) row.append(button('Выше: ' + label, () => {
 					[object.zones[index - 1], object.zones[index]] = [object.zones[index], object.zones[index - 1]];
 					remember(); renderOrder();
@@ -96,9 +102,32 @@
 		return group;
 	}
 
+	function zoneItems(zone) {
+		let items;
+		try { items = JSON.parse(zone.tables); } catch { items = null; }
+		if (!Array.isArray(items)) items = (zone.tables || '').split(',');
+		return [...new Set(items.map(item => String(item).trim()).filter(Boolean))];
+	}
+
+	function importMatchingZones() {
+		if (savedZones.length || baseline?.schemes.length) return false;
+		let added = false;
+		for (const zone of zoneCatalog ?? []) {
+			if (configuration.zones.some(item => item.id === zone.id) || savedZones.some(item => item.id === zone.id)) continue;
+			const items = zoneItems(zone);
+			if (!items.length) continue;
+			const matches = configuration.spaces.filter(space => items.every(item => space.items.includes(item)));
+			if (matches.length !== 1) continue;
+			configuration.zones.push({ id: zone.id, name: zone.name, space: matches[0].id, items });
+			added = true;
+		}
+		if (added) remember();
+		return added;
+	}
+
 	function existingZones() {
 		const panel = document.createElement('details');
-		panel.open = zoneCatalog !== null;
+		panel.open = zoneCatalog !== null && zoneCatalog.some(zone => !configuration.zones.some(item => item.id === zone.id));
 		const summary = document.createElement('summary');
 		summary.textContent = 'Использовать существующую зону';
 		panel.append(summary);
@@ -116,23 +145,12 @@
 		}
 		const available = zoneCatalog.filter(zone => !configuration.zones.some(item => item.id === zone.id));
 		if (!available.length) panel.append('Все зоны каталога уже используются или каталог пуст.');
-		if (zoneCatalog.length && !configuration.intervals.length && !configuration.shifts.length) {
-			panel.append(button('Использовать прежние интервалы и типы смен', () => {
-				configuration.shifts = structuredClone(branchScheduling.legacy);
-				configuration.intervals = [
-					{ id: 'morning', name: 'Утро', minimum: 0, target: 0 },
-					{ id: 'evening', name: 'Вечер', minimum: 0, target: 0 },
-				];
-				status.textContent = 'Укажите потребность в сотрудниках для прежних интервалов.';
-				remember(); render();
-			}));
-		}
 		for (const zone of available) {
 			const row = document.createElement('div');
 			row.className = 'staffing-actions';
 			const label = document.createElement('span');
 			const duplicateName = zoneCatalog.some(other => other.id !== zone.id && other.name === zone.name);
-			label.textContent = [zone.name, zone.tables, duplicateName ? zone.id : ''].filter(Boolean).join(' · ');
+			label.textContent = [zone.name, zone.tables, duplicateName ? 'Уточните по столам и пространству' : ''].filter(Boolean).join(' · ');
 			const selector = document.createElement('select');
 			selector.setAttribute('aria-label', 'Пространство для ' + zone.name);
 			selector.add(new Option('Выберите пространство…', ''));
@@ -142,10 +160,7 @@
 					status.textContent = 'Сначала создайте и выберите пространство для зоны.';
 					return;
 				}
-				let items;
-				try { items = JSON.parse(zone.tables); } catch { items = null; }
-				if (!Array.isArray(items)) items = (zone.tables || '').split(',');
-				items = [...new Set(items.map(item => String(item).trim()).filter(Boolean))];
+				const items = zoneItems(zone);
 				const space = configuration.spaces.find(item => item.id === selector.value);
 				space.items = [...new Set([...space.items, ...items])];
 				configuration.zones.push({ id: zone.id, name: zone.name, space: space.id, items });
@@ -177,7 +192,11 @@
 		items.forEach((item, index) => {
 			const row = document.createElement('fieldset');
 			const legend = document.createElement('legend');
-			legend.textContent = item.name || 'Запись ' + (index + 1);
+			if (title === 'Схемы распределения') {
+				const schemeName = () => 'Схема · официантов: ' + item.zones.length;
+				legend.textContent = schemeName();
+				row.addEventListener('change', () => { legend.textContent = schemeName(); });
+			} else legend.textContent = item.name || 'Запись ' + (index + 1);
 			const controls = document.createElement('div');
 			controls.className = 'operations-fields';
 			controls.append(...fields(item));
@@ -212,39 +231,64 @@
 		return disclosure;
 	}
 
-	const openSections = new Set(['Рабочие интервалы', 'Типы смен']);
-	function weeklyRequirements(interval) {
-		const box = document.createElement('details');
-		const title = document.createElement('summary');
-		title.textContent = 'Своё значение на каждый день недели';
-		box.append(title);
-		if (!interval.week) {
-			box.append(button('Настроить неделю', () => {
-				interval.week = Array.from({ length: 7 }, () => [interval.minimum, interval.target]);
-				remember(); render();
-			}));
-			return box;
+	const openSections = new Set(['Рабочие смены']);
+	let peakWeekdays = new Set([6, 7]);
+	function customRequirements(interval) {
+		const groups = ['Обычные дни', 'Дни повышенной нагрузки'];
+		const weekdays = [0, 1, 2, 3, 4, 5, 6];
+		const categoryDays = [weekdays.filter(day => !peakWeekdays.has(day + 1)), weekdays.filter(day => peakWeekdays.has(day + 1))];
+		const row = document.createElement('fieldset');
+		const title = document.createElement('legend');
+		title.textContent = interval.name;
+		row.append(title);
+		for (const [index, days] of categoryDays.entries()) {
+			if (!days.length) continue;
+			const week = interval.week ?? Array.from({ length: 7 }, () => [interval.minimum, interval.target]);
+			const first = week[days[0]];
+			const differs = days.some(day => week[day][0] !== first[0] || week[day][1] !== first[1]);
+			const group = document.createElement('fieldset');
+			group.className = 'operations-fields';
+			const legend = document.createElement('legend');
+			legend.textContent = groups[index];
+			group.append(legend);
+			const draft = (staffingDraft[interval.id] ??= [])[index] ??=
+				differs ? {} : { minimum: first[0], target: first[1] };
+			group.append(field('Минимум сотрудников', draft, 'minimum', 'number'),
+				field('Цель по сотрудникам', draft, 'target', 'number'));
+			for (const input of group.querySelectorAll('input')) input.required = false;
+			if (differs) group.append('Разные значения дней сохранятся, пока вы не зададите и не подтвердите общую норму.');
+			group.applyRequirements = () => {
+				if (draft.minimum == null && draft.target == null) return;
+				if (!Number.isInteger(draft.minimum) || !Number.isInteger(draft.target) || draft.minimum > draft.target) {
+					throw Error('Заполните минимум и цель для интервала «' + interval.name + '».');
+				}
+				if (differs && !confirm('Заменить разные значения категории «' + groups[index] + '»?')) {
+					throw Error('Прежние нормы сохранены.');
+				}
+				interval.week ??= structuredClone(week);
+				for (const day of days) interval.week[day] = [draft.minimum, draft.target];
+			};
+			row.append(group);
 		}
-		box.open = true;
-		for (const [index, day] of ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].entries()) {
-			box.append(field(day + ' · минимум', interval.week[index], 0, 'number'),
-				field(day + ' · цель', interval.week[index], 1, 'number'));
-		}
-		box.append(button('Использовать общую норму', () => {
-			delete interval.week;
-			remember(); render();
-		}));
-		return box;
+		return row;
 	}
-	function dateRequirements(interval) {
-		interval.exceptions ??= [];
-		return section('Особые даты · ' + (interval.name || 'рабочий интервал'), interval.exceptions, entry => [
-			field('Дата нормы интервала', entry, 'day', 'date'),
-			field('Минимум на дату', entry, 'minimum', 'number'),
-			field('Цель на дату', entry, 'target', 'number'),
-		], () => ({ day: '', minimum: interval.minimum, target: interval.target }));
+
+	function usesCustomStaffing() {
+		return configuration?.intervals.some(interval => !['morning', 'evening'].includes(interval.id));
+	}
+	function shiftFields(item, intervals) {
+		const advanced = document.createElement('details');
+		const summary = document.createElement('summary');
+		summary.textContent = 'Время и покрытие смены';
+		advanced.append(summary, field('Начало смены', item, 'start', 'time'),
+			field('Окончание смены', item, 'end', 'time'),
+			field('Лимит этого типа в день · 0 без лимита', item, 'maxPerDay', 'number'),
+			checklist('Участвует в интервалах', item, 'intervals', named(intervals)));
+		return [field('Название смены', item, 'name'), field('Короткое обозначение', item, 'label'),
+			field('Цвет смены', item, 'color', 'color'), field('Смена активна', item, 'active', 'checkbox'), advanced];
 	}
 	function render() {
+		if (sectionName === 'zones') importMatchingZones();
 		const { shifts, intervals, spaces, zones, schemes, rules } = configuration;
 		shifts.forEach(shift => { shift.maxPerDay ??= 0; });
 		const rulesBox = document.createElement('fieldset');
@@ -253,36 +297,35 @@
 		const controls = document.createElement('div');
 		controls.className = 'operations-fields';
 		controls.append(
-			field('Рабочих дней в неделю, максимум', rules, 'maxDays', 'number'),
-			field('Выходных в периоде, минимум', rules, 'daysOff', 'number'),
-			field('Пожелания сотрудников', rules, 'wishes', 'select', [...modes, ['ignore', 'Не учитывать']]),
 			field('Распределять нагрузку равномернее', rules, 'balance', 'checkbox'),
-			field('Разрешить превышение цели ради другого интервала', rules, 'overlap', 'checkbox'),
 		);
-		rulesBox.append(heading, controls, section('Последовательности смен', rules.transitions, item => [
+		const guidance = document.createElement('p');
+		guidance.textContent = 'Настройте, какие смены нельзя ставить друг за другом или лучше разнести.';
+		rulesBox.append(heading, controls, guidance, section('Ограничения между сменами', rules.transitions, item => [
 			field('После смены', item, 'from', 'select', named(shifts)),
 			field('Избегать смены', item, 'to', 'select', named(shifts)),
 			field('Применение', item, 'mode', 'select', modes),
 		], () => ({ from: '', to: '', mode: 'required' })));
 		const submit = document.createElement('button');
 		submit.type = 'submit';
-		submit.textContent = 'Сохранить конфигурацию филиала';
-		form.replaceChildren(
-			section('Рабочие интервалы', intervals, item => [
+		submit.textContent = 'Сохранить раздел';
+		const shiftsSection = [section('Рабочие интервалы', intervals, item => [
 				field('Название интервала', item, 'name'),
-				field('Минимум сотрудников', item, 'minimum', 'number'),
-				field('Цель по сотрудникам', item, 'target', 'number'),
-				...(['morning', 'evening'].includes(item.id) ? [] : [weeklyRequirements(item), dateRequirements(item)]),
 			], () => ({ id: id('i-'), name: '', minimum: 0, target: 0 })),
-			section('Типы смен', shifts, item => [
-				field('Название смены', item, 'name'), field('Короткое обозначение', item, 'label'),
-				field('Начало смены', item, 'start', 'time'), field('Окончание смены', item, 'end', 'time'),
-				field('Цвет смены', item, 'color', 'color'), field('Смена активна', item, 'active', 'checkbox'),
-				field('Лимит этого типа в день · 0 без лимита', item, 'maxPerDay', 'number'),
-				checklist('Участвует в интервалах', item, 'intervals', named(intervals)),
-			], () => ({ id: id('s-'), name: '', label: '', start: '', end: '', color: '#d9ecda', active: true, intervals: [], maxPerDay: 0 }), false, true),
-			rulesBox,
-			section('Пространства обслуживания', spaces, item => [
+			section('Рабочие смены', shifts, item => shiftFields(item, intervals), () => ({ id: id('s-'), name: '', label: '', start: '', end: '', color: '#d9ecda', active: true, intervals: [], maxPerDay: 0 }), false, true),
+		];
+		if (zoneCatalog?.length && !configuration.intervals.length && !configuration.shifts.length) {
+			shiftsSection.unshift(button('Использовать прежние интервалы и смены', () => {
+				configuration.shifts = structuredClone(branchScheduling.legacy);
+				configuration.intervals = [
+					{ id: 'morning', name: 'Утро', minimum: 0, target: 0 },
+					{ id: 'evening', name: 'Вечер', minimum: 0, target: 0 },
+				];
+				status.textContent = 'Укажите потребность в сотрудниках для прежних интервалов.';
+				remember(); render();
+			}));
+		}
+		const zonesSection = [section('Пространства обслуживания', spaces, item => [
 				field('Название пространства', item, 'name'),
 				field('Столы и участки через запятую', item, 'items', 'list'),
 				field('Сезонное пространство', item, 'seasonal', 'checkbox'),
@@ -297,8 +340,19 @@
 				field('Интервал схемы', item, 'interval', 'select', named(intervals)),
 				checklist('Зоны схемы · по одной на сотрудника', item, 'zones', named(zones)),
 			], () => ({ interval: '', zones: [] })),
-			submit,
-		);
+		];
+		if (sectionName === 'staffing') {
+			host.hidden = !usesCustomStaffing();
+			$('#branchStaffing').hidden = (usesCustomStaffing() && !intervals.some(interval =>
+				['morning', 'evening'].includes(interval.id))) || !portalModule('schedule');
+			if (host.hidden) return;
+		}
+		form.replaceChildren(...({
+			shifts: shiftsSection,
+			rules: [rulesBox],
+			zones: zonesSection,
+			staffing: sectionName === 'staffing' ? intervals.filter(interval => !['morning', 'evening'].includes(interval.id)).map(customRequirements) : [],
+		}[sectionName] ?? []), submit);
 	}
 
 	async function load(discard) {
@@ -307,7 +361,8 @@
 		busy = true;
 		status.textContent = 'Загружаем настройки…';
 		try {
-			const result = await readOperations();
+			const [result, venue] = await Promise.all([readOperations(), db.rpc('venue_schedule_settings', { p_branch: activeBranch })]);
+			peakWeekdays = new Set(venue.data?.peak_weekdays ?? [6, 7]);
 			if (captured !== localKey()) return;
 			if (discard) sessionStorage.removeItem(captured);
 			const pending = JSON.parse(sessionStorage.getItem(captured) || 'null');
@@ -315,7 +370,13 @@
 			zoneCatalog = null;
 			savedZones = result.operations?.zones ?? [];
 			revision = pending?.revision ?? result.revision;
+			staffingDraft = pending?.staffingDraft ?? {};
+			baseline = pending?.baseline ?? structuredClone(result.operations ?? branchScheduling.configuration(activeBranch === b4));
 			configuration = pending?.configuration ?? result.operations ?? branchScheduling.configuration(activeBranch === b4);
+			if (portalModule('zones')) {
+				try { zoneCatalog = check(await db.rpc('branch_zone_catalog')) ?? []; } catch { zoneCatalog = null; }
+			}
+			if (captured !== localKey()) return;
 			render();
 			form.hidden = false;
 			reload.hidden = !pending;
@@ -326,8 +387,24 @@
 		} finally { busy = false; }
 	}
 
+	const navigation = $('#branchSettingsNav');
+	function showSection(name) {
+		sectionName = name;
+		for (const control of navigation.querySelectorAll('button')) {
+			control.setAttribute('aria-pressed', String(control.dataset.settingsSection === name));
+		}
+		host.hidden = name === 'staffing';
+		$('#branchStaffing').hidden = name !== 'staffing';
+		$('#zoneSettings').hidden = name !== 'zones' || !portalModule('zones');
+		host.querySelector('h2').textContent = navigation.querySelector('[aria-pressed=true]').textContent;
+		if (configuration && key === localKey()) render();
+	}
+	navigation.addEventListener('click', event => {
+		const name = event.target.closest('[data-settings-section]')?.dataset.settingsSection;
+		if (name && !form.querySelector('[type=submit]')?.disabled) showSection(name);
+	});
 	document.addEventListener('portal:view-settings', () => {
-		host.hidden = false;
+		showSection(sectionName);
 		if (key !== localKey()) void load();
 	});
 	reload.onclick = () => {
@@ -337,16 +414,24 @@
 		event.preventDefault();
 		if (busy) return;
 		const submit = form.querySelector('[type=submit]');
-		const value = JSON.parse(JSON.stringify(configuration));
+		const fields = { shifts: ['shifts', 'intervals'], rules: ['rules'], zones: ['spaces', 'zones', 'schemes'], staffing: ['intervals'] }[sectionName];
+		if (sectionName === 'staffing') {
+			try { for (const group of form.querySelectorAll('fieldset')) group.applyRequirements?.(); }
+			catch (error) { status.textContent = error.message; return; }
+		}
+		if (!fields) return;
+		const value = structuredClone(baseline);
+		for (const field of fields) value[field] = structuredClone(configuration[field]);
 		const previousZones = savedZones.length ? savedZones : value.schemes.length ? zoneCatalog ?? [] : [];
-		const omitted = previousZones.filter(zone => !value.zones.some(item => item.id === zone.id));
+		const omitted = sectionName !== 'zones' ? [] : previousZones.filter(zone => !value.zones.some(item => item.id === zone.id));
 		const captured = key;
 		busy = true;
 		submit.disabled = true;
+		status.textContent = 'Сохраняем раздел…';
 		try {
 			const activeSpaces = new Set(value.spaces.filter(space => space.active).map(space => space.id));
 			const activeZones = value.zones.filter(zone => activeSpaces.has(zone.space)).map(zone => zone.id);
-			const risks = savedZones.length || zoneCatalog?.length
+			const risks = sectionName === 'zones' && (savedZones.length || zoneCatalog?.length)
 				? check(await db.rpc('branch_zone_transition_risks', { active_zones: activeZones })) ?? [] : [];
 			if (captured !== localKey()) return;
 			const warnings = [];
@@ -359,9 +444,11 @@
 			const saved = check(await db.rpc('save_branch_operations', { value, expected_revision: revision }));
 			if (captured !== localKey()) return;
 			revision = saved;
+			baseline = value;
+			if (sectionName === 'staffing') staffingDraft = {};
 			savedZones = value.zones;
 			operationsContext = { epoch: sessionEpoch, revision, operations: value };
-			if (JSON.stringify(value) === JSON.stringify(configuration)) sessionStorage.removeItem(captured);
+			if (JSON.stringify(value) === JSON.stringify(configuration) && !Object.keys(staffingDraft).length) sessionStorage.removeItem(captured);
 			else remember();
 			status.textContent = 'Настройки филиала сохранены.';
 			reload.hidden = true;

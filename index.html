@@ -224,7 +224,8 @@
 								>
 									←
 								</button>
-								<div class="period-field">
+								<label id="activeDepartmentField" hidden>Подразделение <select id="activeDepartmentFilter"></select></label>
+<div class="period-field">
 									<label class="period-picker">
 										Период
 										<select id="periodSelect"></select>
@@ -316,7 +317,13 @@
 					</details>
                     </div>
                     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-						<section id="branchOperations" class="card" hidden>
+						<nav id="branchSettingsNav" class="branch-settings-nav" aria-label="Настройки филиала">
+    <button type="button" data-settings-section="shifts">Рабочие смены</button>
+    <button type="button" data-settings-section="staffing">Потребность в сотрудниках</button>
+    <button type="button" data-settings-section="rules">Правила графика</button>
+    <button type="button" data-settings-section="zones">Распределение зон</button>
+</nav>
+<section id="branchOperations" class="card" hidden>
 							<h2>Смены, правила и планировка</h2>
 							<p data-operations-status role="status"></p>
 							<button type="button" data-operations-reload hidden>Загрузить сохранённые</button>
@@ -372,11 +379,9 @@
 						<details class="accordion card" id="periodManagement">
 							<summary>Управление периодами</summary>
 							<div class="accordion-body">
-								<p>
-									Неделя считается с понедельника по воскресенье. В черновике не
-									более 5 рабочих дней за неделю.
-								</p>
+
 								<form id="periodForm" class="row">
+<label id="periodDepartmentField" hidden>Подразделение <select id="periodDepartment"></select></label>
 									<label>
 										Название периода
 										<input
@@ -397,6 +402,19 @@
 									</label>
 									<button>Создать период</button>
 								</form>
+<details id="periodExceptions" class="accordion">
+	<summary>Исключения для выбранного периода</summary>
+	<form id="periodExceptionsForm" class="stack">
+		<p id="periodExceptionContext"></p><p>Изменения применяются при следующей публикации выбранного периода.</p>
+		<details><summary>Потребность на этот период</summary><div id="periodCategoryRows"></div></details>
+<div id="periodExceptionRows"></div>
+		<div class="staffing-actions">
+			<button type="button" id="addPeriodException">Добавить исключение</button>
+			<button type="submit">Сохранить исключения</button>
+		</div>
+		<p id="periodExceptionStatus" role="status"></p>
+	</form>
+</details>
 								<p class="hint">
 									Новый период автоматически станет выбранным. Перед расчётом
 									проверьте доступность сотрудников.
@@ -1037,7 +1055,9 @@
 					<strong>{{name}}</strong>
 					<p>{{email}}</p>
 				</div>
-				<button data-approve="{{approveUserId}}">Одобрить</button>
+				<label data-approval-department hidden>Подразделение <select></select></label>
+<label data-approval-title hidden>Должность <input maxlength="100" /></label>
+<button data-approve="{{approveUserId}}">Одобрить</button>
 				<button data-reject="{{approveUserId}}" class="secondary">Отклонить</button>
 			</div>
 		</script>

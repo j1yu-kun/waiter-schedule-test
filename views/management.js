@@ -205,6 +205,39 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 			},
 		));
 		if (platform) branchCard.append(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
+		const venue = details('Часы работы и дни повышенной нагрузки');
+		venue.ontoggle = run(async () => {
+			if (!venue.open || venue.querySelector('form')) return;
+			const settings = check(await db.rpc('venue_schedule_settings', { p_branch: branch.id })) ?? {};
+			if (!current() || !venue.isConnected || !venue.open) return;
+			const opening = element('input', null, { type: 'time', required: true, value: settings.opening ?? '' });
+			const closing = element('input', null, { type: 'time', required: true, value: settings.closing ?? '' });
+			const cutoff = element('input', null, { type: 'time', required: true, value: settings.cutoff ?? '' });
+			const timezone = element('input', null, { required: true, value: settings.timezone ?? 'Asia/Bishkek' });
+			const choices = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day, index) => [
+				day, element('input', null, { type: 'checkbox', checked: (settings.peak_weekdays ?? [6, 7]).includes(index+1) }),
+			]);
+			const peak = element('fieldset', [element('legend', 'Дни повышенной нагрузки'),
+				...choices.map(([day, input]) => field(day, input))]);
+			const save = element('button', 'Сохранить часы и дни');
+			const message = element('p', '', { role: 'status' });
+			const editor = element('form', [field('Открытие', opening), field('Закрытие', closing),
+				field('Задачи доступны до', cutoff), field('Часовой пояс', timezone), peak, save, message]);
+			editor.onsubmit = run(async event => {
+				event.preventDefault();
+				save.disabled = true;
+				try {
+					settings.revision = check(await db.rpc('save_venue_schedule_settings', {
+						p_branch: branch.id, p_expected: settings.revision ?? null,
+						p_value: { opening: opening.value, closing: closing.value, cutoff: cutoff.value,
+							timezone: timezone.value, peak_weekdays: choices.flatMap(([, input], index) => input.checked ? [index+1] : []) },
+					}));
+					message.textContent = 'Настройки сохранены для новых графиков.';
+				} finally { save.disabled = false; }
+			});
+			venue.append(editor);
+		});
+		branchCard.append(venue);
 		cards.append(branchCard);
 	}
 	card.append(branches.length ? cards : element('p', 'Филиалов пока нет.'));

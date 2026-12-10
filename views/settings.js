@@ -1,5 +1,5 @@
 (() => {
-	const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+	let categories = [];
 	const labels = ['Утро · минимум', 'Утро · цель', 'Вечер · минимум', 'Вечер · цель'];
 	const card = $('#branchStaffing');
 	const form = $('#staffingForm');
@@ -7,7 +7,7 @@
 	const dates = $('#staffingDates');
 	const status = $('#staffingStatus');
 	const reload = $('#staffingReload');
-	let revision, openedKey, busy = false;
+	let revision, openedKey, originalWeek, busy = false;
 
 	function rowInputs(row) {
 		return [...row.querySelectorAll('input[type=number]')];
@@ -18,6 +18,11 @@
 		const legend = document.createElement('legend');
 		legend.textContent = title;
 		row.append(legend);
+		if (date === undefined && !values) {
+			const guidance = document.createElement('p');
+			guidance.textContent = 'Прежние значения различаются. Оставьте поля пустыми, чтобы их сохранить, или задайте общие значения для этой категории.';
+			row.append(guidance);
+		}
 		if (date !== undefined) {
 			const input = document.createElement('input');
 			input.type = 'date';
@@ -35,7 +40,7 @@
 			input.type = 'number';
 			input.min = '0';
 			input.max = '999';
-			input.required = true;
+			input.required = date !== undefined;
 			input.value = values?.[index] ?? '';
 			label.append(input);
 			cells.append(label);
@@ -43,27 +48,7 @@
 		row.append(cells);
 		const action = document.createElement('button');
 		action.type = 'button';
-		if (date === undefined) {
-			action.textContent = 'Копировать';
-			action.disabled = true;
-			const destination = document.createElement('select');
-			destination.setAttribute('aria-label', 'День для копирования');
-			destination.add(new Option('Другой день', ''));
-			weekdays.forEach((name, index) => {
-				if (name !== title) destination.add(new Option(name, index));
-			});
-			destination.onchange = () => { action.disabled = !destination.value; };
-			action.onclick = () => {
-				const targetRow = week.children[Number(destination.value)];
-				const targetInputs = rowInputs(targetRow);
-				rowInputs(row).forEach((input, index) => { targetInputs[index].value = input.value; });
-				remember();
-			};
-			const copyControls = document.createElement('div');
-			copyControls.className = 'staffing-copy';
-			copyControls.append(destination, action);
-			row.append(copyControls);
-		} else {
+		if (date !== undefined) {
 			action.textContent = 'Удалить дату';
 			action.onclick = () => { row.remove(); remember(); };
 			row.append(action);
@@ -86,7 +71,7 @@
 
 	function remember() {
 		try {
-			sessionStorage.setItem(openedKey, JSON.stringify({ revision, ...formValues() }));
+			sessionStorage.setItem(openedKey, JSON.stringify({ revision, originalWeek, categories, ...formValues() }));
 		} catch {
 			status.textContent = 'Браузер не сохранил черновик формы. Сохраните настройки перед перезагрузкой.';
 		}
@@ -101,7 +86,13 @@
 		reload.hidden = true;
 		status.textContent = 'Загружаем потребность…';
 		try {
-			const result = await readStaffing();
+			const [result, venue] = await Promise.all([readStaffing(), db.rpc('venue_schedule_settings', { p_branch: activeBranch })]);
+			const peak = new Set(venue.data?.peak_weekdays ?? [6, 7]);
+			const weekdays = [0, 1, 2, 3, 4, 5, 6];
+			categories = [
+				{ title: 'Обычные дни', days: weekdays.filter(day => !peak.has(day + 1)) },
+				{ title: 'Дни повышенной нагрузки', days: weekdays.filter(day => peak.has(day + 1)) },
+			].filter(category => category.days.length);
 			if (epoch !== sessionEpoch || key !== currentKey()) return;
 			if (discard) sessionStorage.removeItem(key);
 			const pending = JSON.parse(sessionStorage.getItem(key) || 'null');
@@ -109,14 +100,19 @@
 			openedKey = key;
 			week.replaceChildren();
 			dates.replaceChildren();
-			weekdays.forEach((name, i) => renderRow(week, name, pending?.week[i] ?? result.staffing?.week[i]));
+			originalWeek = pending?.originalWeek ?? result.staffing?.week ?? [];
+			categories.forEach(({ title, days }, index) => {
+				const first = originalWeek[days[0]];
+				const common = days.every(day => JSON.stringify(originalWeek[day]) === JSON.stringify(first));
+				renderRow(week, title, pending?.originalWeek && JSON.stringify(pending.categories) === JSON.stringify(categories) ? pending.week[index] : common ? first : undefined);
+			});
 			for (const [day, values] of pending?.dates ?? Object.entries(result.staffing?.dates ?? {})) {
 				renderRow(dates, 'Исключение', values, day);
 			}
 			form.hidden = false;
 			reload.hidden = !pending;
 			status.textContent = pending ? 'Восстановлен черновик настроек.' :
-				result.staffing ? '' : 'Потребность ещё не задана. Заполните дни недели.';
+				result.staffing ? '' : 'Задайте потребность для обычных дней и дней повышенной нагрузки.';
 		} catch {
 			if (epoch !== sessionEpoch) return;
 			openedKey = null;
@@ -149,8 +145,21 @@
 			status.textContent = 'Укажите каждую особую дату один раз.';
 			return;
 		}
+		const nextWeek = structuredClone(originalWeek);
+		for (const [index, { title, days }] of categories.entries()) {
+			const numbers = values.week[index];
+			if (numbers.every(value => value === '') && days.every(day => originalWeek[day])) continue;
+			if (numbers.some(value => value === '')) {
+				status.textContent = 'Заполните минимум и цель для категории «' + title + '».';
+				return;
+			}
+			const first = originalWeek[days[0]];
+			const divergent = first && days.some(day => JSON.stringify(originalWeek[day]) !== JSON.stringify(first));
+			if (divergent && !confirm('Заменить разные значения дней общими значениями категории «' + title + '»?')) return;
+			for (const day of days) nextWeek[day] = numbers.map(Number);
+		}
 		const staffing = {
-			week: values.week.map(row => row.map(Number)),
+			week: nextWeek,
 			dates: Object.fromEntries(values.dates.map(([day, row]) => [day, row.map(Number)])),
 		};
 		if ([...staffing.week, ...Object.values(staffing.dates)].some(([minU, u, minV, v]) => minU > u || minV > v)) {
@@ -166,6 +175,7 @@
 			const saved = check(await db.rpc('save_branch_staffing', { staffing_value: staffing, expected_revision: revision }));
 			if (epoch !== sessionEpoch || key !== currentKey()) return;
 			revision = saved;
+			originalWeek = staffing.week;
 			staffingContext = { epoch, revision, staffing };
 			const changedWhileSaving = JSON.stringify(values) !== JSON.stringify(formValues());
 			if (changedWhileSaving) remember();

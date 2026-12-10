@@ -27,8 +27,13 @@ const branchScheduling = (() => {
 		rules: structuredClone(defaults), spaces: [], zones: [], schemes: [],
 	});
 
-	function requirements(operations, day, staffingForDay) {
-		return operations.intervals.map(interval => {
+	function requirements(operations, day, staffingForDay, rule) {
+		if (rule?.closed) return [];
+		const excluded = rule?.disabled_shifts;
+		return operations.intervals.filter(interval => !excluded?.length || operations.shifts.some(shift =>
+			shift.active && !excluded.includes(shift.id) && shift.intervals.includes(interval.id))).map(interval => {
+			const override = rule?.intervals?.[interval.id];
+			if (override) return { ...interval, ...override };
 			const baseline = staffingForDay?.(day);
 			if (baseline?.u != null && interval.id === 'morning') {
 				return { ...interval, minimum: baseline.minU, target: baseline.u };
@@ -58,24 +63,13 @@ const branchScheduling = (() => {
 	}
 
 	function assignmentIssue(candidate, rows, input) {
-		const { operations, preference, addDay, monday, dates } = input;
-		const { rules } = operations;
-		const wish = preference(candidate.user_id, candidate.day);
-		if (wish === 'off') return 'Сотрудник недоступен';
-		if (rules.wishes === 'required' && (!wish || (wish !== candidate.shift.id && wish !== candidate.shift.wish))) {
-			return 'Смена не соответствует обязательному пожеланию';
-		}
+		const { operations, addDay } = input;
 		const personal = rows.filter(row => row.user_id === candidate.user_id);
 		const index = new Map(personal.map(row => [row.day, row.shift]));
 		if (index.has(candidate.day)) return 'На эту дату уже есть смена';
 		if (candidate.shift.maxPerDay &&
 			rows.filter(row => row.day === candidate.day && row.shift === candidate.shift.id).length >= candidate.shift.maxPerDay) {
 			return 'Достигнут дневной лимит для этого типа смены';
-		}
-		const weekStart = monday(candidate.day);
-		if (personal.filter(row => monday(row.day) === weekStart).length >= rules.maxDays) return 'Достигнут недельный лимит';
-		if (rules.daysOff && personal.filter(row => dates.includes(row.day)).length >= dates.length - rules.daysOff) {
-			return 'Останется слишком мало выходных за период';
 		}
 		if (hasTransition(candidate, index, input, 'required')) return 'Обязательное ограничение последовательности смен';
 		const prior = operations.shifts.find(shift => shift.id === index.get(addDay(candidate.day, -1)));
@@ -101,17 +95,20 @@ const branchScheduling = (() => {
 		const rank = (a, b) => b.minimum - a.minimum || b.target - a.target || a.excess - b.excess ||
 			a.penalty - b.penalty || a.load - b.load;
 		for (const day of dates) {
-			const needs = requirements(operations, day, staffingForDay);
+			const rule = input.daySettings?.[day];
+			if (rule?.closed) continue;
+			const needs = requirements(operations, day, staffingForDay, rule);
 			const actual = counts(rows, day, operations);
 			for (;;) {
 				let best;
 				const all = [...boundary, ...rows];
 				for (const shift of shifts) {
+					if (rule?.disabled_shifts?.includes(shift.id)) continue;
 					const covered = needs.filter(need => shift.intervals.includes(need.id));
 					const minimum = covered.filter(need => actual[need.id] < need.minimum).length;
 					const target = covered.filter(need => actual[need.id] < need.target).length;
 					const excess = covered.length - target;
-					if (!target || (excess && !operations.rules.overlap)) continue;
+					if (!target) continue;
 					for (const person of staff) {
 						const candidate = { user_id: person.id, day, shift, minimum, target, excess };
 						if (assignmentIssue(candidate, all, input)) continue;
@@ -119,7 +116,7 @@ const branchScheduling = (() => {
 						const index = new Map(personal.map(row => [row.day, row.shift]));
 						const wish = preference(person.id, day);
 						candidate.penalty = Number(hasTransition(candidate, index, input, 'preferred')) +
-							Number(operations.rules.wishes === 'preferred' && wish !== shift.id && wish !== shift.wish);
+							Number(Boolean(wish && wish !== shift.id && wish !== shift.wish));
 						candidate.load = operations.rules.balance ? personal.length : 0;
 						if (!best || rank(candidate, best) < 0) best = candidate;
 					}
@@ -140,7 +137,7 @@ const branchScheduling = (() => {
 			let minimum = 0, target = 0, excess = 0;
 			for (const date of dates) {
 				const actual = counts(rows, date, operations);
-				for (const need of requirements(operations, date, staffingForDay)) {
+				for (const need of requirements(operations, date, staffingForDay, input.daySettings?.[date])) {
 					minimum += Math.max(0, need.minimum - actual[need.id]);
 					target += Math.max(0, need.target - actual[need.id]);
 					excess += Math.max(0, actual[need.id] - need.target);
