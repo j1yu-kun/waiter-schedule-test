@@ -43,8 +43,9 @@ async function openNotification(item, button) {
 		if (item.destination === 'moderator' && org?.moderator && org.slug) {
 			location.hash = workspaceHash(org.slug, 'moderator');
 		}
-		if (branch && ['home', 'admin/employees'].includes(item.destination) &&
-			(item.destination === 'home' || branch.role === 'branch_admin')) {
+		const scheduleLink = /^(home\/preferences\/\d+|home\/schedule\/personal\/period\/\d+|admin\/schedule\/periods\/create\/[\da-f-]{36})$/.test(item.destination);
+		if (branch && (scheduleLink || branch.role === 'branch_admin' && /^admin\/schedule\/draft\/\d+$/.test(item.destination) || item.destination === 'home' ||
+			item.destination === 'admin/employees' && branch.role === 'branch_admin')) {
 			$('#notificationCenter').open = false;
 			if (branch.id === activeBranch) navigatePortal(item.destination);
 			else switchBranch(tenantUser, branch.id, item.destination);

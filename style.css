@@ -257,6 +257,19 @@ input[type='checkbox'][role='switch']:checked::after { justify-self: end; backgr
 	width: auto;
 	margin: 0 5px 0 0;
 }
+#availabilityGrid input[type="checkbox"] {
+	flex: none;
+	inline-size: 19px;
+	block-size: 19px;
+	min-block-size: 0;
+	padding: 0;
+	accent-color: var(--ds-accent);
+}
+#availabilityGrid label:has(input[type="checkbox"]) {
+	display: inline-flex;
+	align-items: center;
+	min-block-size: 32px;
+}
 /* 06. Таблицы и обозначения смен */
 .scroll {
 	overflow: auto;
@@ -1729,9 +1742,28 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 .workday-header p { margin: 0; color: var(--ds-muted); }
 .workday-header p:empty { display: none; }
 .workday-actions { margin-block-end: var(--ds-space-4); }
+.portal-shell .create-period-action {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	padding: 0 var(--ds-space-4);
+	border-radius: 10px;
+	background: var(--ds-accent);
+	color: var(--ds-on-accent);
+	font: var(--ds-strong);
+	text-decoration: none;
+}
 .workday-actions ul, .workday-task-list, .period-directory { list-style: none; padding: 0; margin: 0; }
 .workday-actions li { border-inline-start: 3px solid var(--ds-accent); padding: 8px 12px; margin-block: 8px; background: var(--ds-surface); }
 .workday-actions li p { margin: 2px 0 0; }
+.workday-actions li a {
+	display: inline-flex;
+	align-items: center;
+	min-block-size: 44px;
+	color: var(--ds-accent);
+	font-weight: 650;
+	text-underline-offset: .18em;
+}
 .workday-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: var(--ds-space-4); }
 .workday-groups h3 { font: var(--ds-subheading); margin: 6px 0; }
 .workday-groups ul { list-style: none; margin: 0; padding: 0; }
@@ -1987,12 +2019,14 @@ button.personal-day:hover { border-color: var(--ds-accent); }
 		overflow-wrap: anywhere;
 	}
 	#portalNavigation a:focus-visible { outline-offset: -2px; }
+	#portalNavigation a[href$="/home/preferences"] { white-space: nowrap; }
 	#portalNavigation .portal-desktop-only, #portalNavigation .portal-label-desktop { display: none; }
 	.portal-shell .toast { bottom: calc(var(--ds-mobile-nav) + env(safe-area-inset-bottom) + 12px); }
 	.portal-keyboard #portalNavigation { visibility: hidden; }
 	.portal-shell :is(input:not([type='checkbox'], [type='radio']), textarea, select) { font-size: 16px; }
 }
 @media (max-width: 359px) {
+	#portalNavigation a[href$="/home/preferences"] { font-size: 10px; }
 	.support-banner { grid-template-columns: auto minmax(0, 1fr); padding-block: var(--ds-space-2); }
 	.support-banner .secondary { grid-column: 2; justify-self: start; }
 	#portalNavigation {

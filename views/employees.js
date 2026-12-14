@@ -75,11 +75,72 @@ async function searchEmployees(event) {
 }
 
 $('#employeeSearch').onsubmit = run(searchEmployees);
+
+const delegation = $('#scheduleDelegation');
+const delegateStatus = $('#scheduleDelegateStatus');
+let delegationRequest = 0;
+async function renderScheduleDelegation() {
+	const visit = ++delegationRequest;
+	const epoch = sessionEpoch;
+	delegation.hidden = !portalModule('schedule');
+	if (delegation.hidden || !delegation.open) return;
+	const list = $('#scheduleDelegateList');
+	const selector = $('#scheduleDelegateEmployee');
+	const submit = $('#scheduleDelegateForm button');
+	submit.disabled = true;
+	list.replaceChildren();
+	delegateStatus.textContent = 'Загружаем полномочия…';
+	try {
+		const delegates = await scheduleLifecycle.request('schedule_delegates') ?? [];
+		if (epoch !== sessionEpoch || visit !== delegationRequest || !visibleAdminView('employees')) return;
+		const eligible = profiles.filter(person => person.role === 'staff' && person.departmentId);
+		const departmentName = id => branchDepartments.find(item => item.id === id)?.name ?? '';
+		selector.replaceChildren(new Option('Выберите сотрудника', ''), ...eligible.filter(person =>
+			!delegates.some(delegate => delegate.user_id === person.id && delegate.department_id === person.departmentId))
+			.map(person => new Option(person.name + ' · ' + departmentName(person.departmentId), person.id)));
+		list.replaceChildren(...delegates.map(delegate => {
+			const li = document.createElement('li');
+			const name = eligible.find(person => person.id === delegate.user_id)?.name ?? 'Сотрудник';
+			const revoke = document.createElement('button');
+			revoke.type = 'button';
+			revoke.className = 'secondary';
+			revoke.textContent = 'Отозвать право';
+			revoke.setAttribute('aria-label', 'Отозвать право · ' + name);
+			revoke.onclick = run(async () => {
+				revoke.disabled = true;
+				try {
+					await saveScheduleDelegate(delegate.user_id, delegate.department_id, false);
+				} finally { revoke.disabled = false; }
+			});
+			li.append(name + ' · ' + departmentName(delegate.department_id) + ' ', revoke);
+			return li;
+		}));
+		delegateStatus.textContent = delegates.length ? '' : 'Право составления графиков пока никому не делегировано.';
+		submit.disabled = selector.options.length < 2;
+	} catch (error) {
+		if (epoch === sessionEpoch && visit === delegationRequest) delegateStatus.textContent = 'Не удалось загрузить полномочия. Откройте раздел ещё раз.';
+	}
+}
+async function saveScheduleDelegate(id, department, enabled) {
+	await scheduleLifecycle.request('set_schedule_delegate', { p_user: id, p_department: department, p_enabled: enabled });
+	await renderScheduleDelegation();
+	notice(enabled ? 'Право составления графиков предоставлено.' : 'Право составления графиков отозвано.');
+}
+delegation.addEventListener('toggle', () => void renderScheduleDelegation());
+$('#scheduleDelegateForm').onsubmit = run(async event => {
+	event.preventDefault();
+	const person = profiles.find(item => item.id === $('#scheduleDelegateEmployee').value);
+	if (!person?.departmentId) return;
+	const button = $('#scheduleDelegateForm button');
+	button.disabled = true;
+	try { await saveScheduleDelegate(person.id, person.departmentId, true); }
+	finally { button.disabled = $('#scheduleDelegateEmployee').options.length < 2; }
+});
 document.addEventListener('portal:view-employees', run(async () => {
 	const slug = activeOrganization()?.slug;
 	const button = $('#branchRegistrationLink');
 	button.hidden = !slug;
 	button.onclick = run(() => copyRegistrationLink(slug));
-	await searchEmployees();
+	await Promise.all([searchEmployees(), renderScheduleDelegation()]);
 }));
 })();

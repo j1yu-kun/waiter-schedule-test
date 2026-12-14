@@ -188,7 +188,7 @@
 				</div>
 				<div id="dashboard">
 					<section id="workdayHeader" class="workday-header">
-						<p id="workdayContext"></p><p id="workdayDate"></p>
+						<p id="workdayContext"></p><p id="workdayDate"></p><p id="scheduleUpdates"></p>
 					</section>
 					<section id="workdayActions" class="workday-actions" hidden aria-labelledby="workdayActionsTitle">
 						<h2 id="workdayActionsTitle">Требует внимания</h2>
@@ -309,6 +309,17 @@
                     </nav>
                     <div id="panel-employees" role="tabpanel" aria-labelledby="tab-employees" hidden>
 						<section class="card"><h2>Сотрудники филиала</h2><ul id="branchRoster"></ul></section>
+						<details class="accordion card" id="scheduleDelegation" hidden>
+							<summary>Кто может составлять графики</summary>
+							<div class="accordion-body">
+								<form id="scheduleDelegateForm" class="row">
+									<label>Сотрудник <select id="scheduleDelegateEmployee" required></select></label>
+									<button type="submit" class="secondary">Предоставить право</button>
+								</form>
+								<ul id="scheduleDelegateList" class="ds-list" aria-label="Сотрудники с правом составления графика"></ul>
+								<p id="scheduleDelegateStatus" role="status"></p>
+							</div>
+						</details>
 					<details class="accordion card" id="registrationPanel">
 						<summary>
 							Заявки на регистрацию
@@ -392,6 +403,7 @@
 							Рабочий период
 							<select id="adminPeriodSelect"></select>
 						</label>
+						<p id="schedulePeriodRange" class="hint" hidden></p>
 						<span class="hint">Изменения применяются к выбранному периоду</span>
 					</div>
 					<div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule">
@@ -419,6 +431,11 @@
 										Конец
 										<input type="date" id="end" required="" />
 									</label>
+									<p id="periodGap" class="hint" role="status" hidden></p>
+									<label id="collectionDeadlineField" hidden>Сбор пожеланий до конца дня
+										<input type="date" id="collectionDeadline" aria-describedby="collectionDeadlineHelp" />
+									</label>
+									<p id="collectionDeadlineHelp" class="hint" role="status" hidden></p>
 									<button>Создать период</button>
 								</form>
 <div id="periodExceptions">
@@ -439,6 +456,11 @@
 								<button id="toggleRequests" class="secondary">
 									Открыть сбор заявок
 								</button>
+								<form id="collectionDeadlineForm" class="row" hidden>
+									<label>Сбор до конца дня <input type="date" id="editCollectionDeadline" required /></label>
+									<button type="submit" class="secondary">Сохранить срок</button>
+								</form>
+								<p id="collectionMetrics" role="status" hidden></p>
 								<div id="managerPreferences" aria-live="polite"></div>
 						</section>
 						<div class="card" id="scheduleDraft" data-schedule-panel="draft">
@@ -449,19 +471,23 @@
 									Изменить актуальный график
 								</button>
 								<button id="saveDraft" class="secondary">Сохранить черновик</button>
+								<button id="submitScheduleDraft" class="secondary" hidden>Передать на утверждение</button>
+								<button id="reviewPreferences" class="secondary" hidden>Обновить пожелания без замены смен</button>
+								<button id="reloadSharedDraft" class="secondary" hidden>Загрузить общую версию</button>
 								<button id="publish" class="secondary">
 									Утвердить и опубликовать
 								</button>
 							</div>
+							<p id="scheduleWorkflowStatus" role="status" hidden></p>
+							<p id="draftSavedBy" class="hint" hidden></p>
 							<div id="publicationStatus" class="notice" hidden="" role="status">
 								<p id="publicationMessage"></p>
 							</div>
 							<p id="syncFeedback" class="notice" role="status" hidden></p>
 							<div id="draftInfo"></div>
 							<div id="draftGrid" class="scroll"></div>
-							<p class="hint">
-								Нажмите на ячейку, чтобы изменить смену. После правок нажмите
-								«Сохранить черновик». Перед публикацией проверьте предупреждения.
+							<p id="draftEditHint" class="hint" hidden>
+								Нажмите на ячейку, чтобы изменить смену.
 							</p>
 						</div>
 					</div>
@@ -1349,6 +1375,7 @@
 		<script src="routes.js"></script>
 		<script src="notifications.js"></script>
 		<script src="schedule-rules.js"></script>
+		<script src="schedule-lifecycle.js"></script>
 		<script src="script.js"></script>
 	</body>
 </html>
