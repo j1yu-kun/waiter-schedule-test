@@ -1738,6 +1738,17 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 .workday-groups li, .workday-task-list li { display: grid; gap: 2px; padding-block: 7px; border-block-end: 1px solid var(--ds-border); overflow-wrap: anywhere; }
 .workday-groups small:empty { display: none; }
 .workday-task-list li span { color: var(--ds-muted); }
+.workday-task-shift + .workday-task-shift { margin-block-start: var(--ds-space-5); }
+.workday-task-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+.workday-task-heading h3 { margin: 0; font: var(--ds-subheading); overflow-wrap: anywhere; }
+.workday-task-heading p { margin: 0; color: var(--ds-muted); font: var(--ds-compact); }
+.workday-task-list li { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--ds-space-2); }
+.workday-task-list li > strong { grid-column: 1 / -1; }
+.workday-task-list li .ds-status[data-tone='success'] { color: var(--ds-success); }
+.workday-task-more > summary { min-block-size: var(--ds-target); align-content: center; cursor: pointer; color: var(--ds-accent); font: var(--ds-strong); }
+.workday-task-more:not([open]) .task-collapse, .workday-task-more[open] .task-expand { display: none; }
+.workday-shift-label { font: var(--ds-subheading); margin: 0; }
+.ux-visually-hidden { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .period-directory li { border-block-end: 1px solid var(--ds-border); padding-block: 10px; }
 .period-directory li p { margin: 4px 0; }
 #periodDirectoryContent > a { display: inline-block; padding-block: var(--ds-space-2); }
@@ -1829,6 +1840,40 @@ button.personal-day:hover { border-color: var(--ds-accent); }
 .management-metrics > div { padding: var(--ds-space-3); background: var(--ds-surface); border-radius: var(--ds-radius); }
 .management-metrics dt { color: var(--ds-muted); font: var(--ds-small); }
 .management-metrics dd { margin: 4px 0 0; font: var(--ds-subheading); overflow-wrap: anywhere; }
+.management-platform-overview .management-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+.management-platform-overview .management-metrics > div:first-child { background: var(--ds-tint); }
+.management-platform-overview .management-metrics dt { font: var(--ds-compact); }
+.management-platform-overview .management-metrics dd { font: var(--ds-heading-mobile); }
+.management-activity { margin: var(--ds-space-1) 0 0; color: var(--ds-muted); font: var(--ds-small); }
+.management-activity-bar { background: var(--ds-control); block-size: 5px; border-radius: var(--ds-radius-xs); overflow: hidden; margin-block-start: var(--ds-space-2); }
+.management-activity-bar > span { display: block; block-size: 100%; background: var(--ds-accent); }
+.management-toolbar, .management-statuses, .management-recent-heading {
+	display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--ds-space-2) var(--ds-space-4);
+}
+.management-statuses { justify-content: flex-start; margin-block: var(--ds-space-3); align-items: center; }
+.management-toolbar { flex-direction: column; align-items: flex-start; margin-block: var(--ds-space-4) var(--ds-space-3); }
+.management-toolbar > h2, .management-recent h2 { margin: 0; }
+.management-toolbar > .management-detail { padding: var(--ds-space-2) var(--ds-space-3); }
+.management-tabs { display: flex; flex-wrap: wrap; gap: var(--ds-space-1); border-block-end: 1px solid var(--ds-border); }
+.management-tabs a {
+	display: flex; align-items: center; min-block-size: var(--ds-target); padding-inline: var(--ds-space-3);
+	color: var(--ds-text); font: var(--ds-compact); text-decoration: none; border-block-end: 2px solid transparent;
+}
+.management-tabs a:hover, .management-tabs a[aria-current='page'] { background: var(--ds-tint); color: var(--ds-accent); }
+.management-tabs a[aria-current='page'] { border-block-end-color: var(--ds-accent); font-weight: 700; }
+.management-recent { margin-block: var(--ds-space-6); }
+.management-recent-heading > a, .management-toolbar > a { display: inline-flex; align-items: center; min-block-size: var(--ds-target); color: var(--ds-accent); }
+.management-journal { list-style: none; padding: 0; margin: var(--ds-space-2) 0 0; }
+.management-journal li {
+	display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); gap: var(--ds-space-1) var(--ds-space-4);
+	align-items: baseline; border-block-end: 1px solid var(--ds-border); padding-block: var(--ds-space-3); overflow-wrap: anywhere;
+}
+.management-journal li > :is(span, details) { grid-column: 1 / -1; }
+.management-journal time { color: var(--ds-muted); font: var(--ds-small); }
+.management-journal details { margin: 0; padding: 0; border: 0; background: transparent; color: var(--ds-muted); font: var(--ds-small); }
+.management-registration { max-inline-size: 58ch; }
+.management-registration label { display: flex; align-items: center; gap: var(--ds-space-3); min-block-size: var(--ds-target); }
+.management-registration p:empty { display: none; }
 .management-summary { min-block-size: 2.6em; }
 .management-edit { display: grid; gap: var(--ds-space-3); max-width: 650px; margin-block: var(--ds-space-4); }
 .management-edit > label { margin: 0; }
@@ -1838,8 +1883,9 @@ button.personal-day:hover { border-color: var(--ds-accent); }
 #managementView > nav, #managementView > .management-detail { margin-block: var(--ds-space-3); }
 #managementView .venue-hours-form { display: grid; gap: var(--ds-space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); max-width: 650px; }
 .venue-hours-form .weekday-switches, .venue-hours-form [role='status'] { grid-column: 1 / -1; }
-.weekday-switches { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; padding-inline: 4px; min-width: 0; }
-.weekday-switches label { display: grid; justify-items: center; gap: 4px; text-align: center; font-size: .8rem; }
+.weekday-switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.weekday-switches legend { padding: var(--ds-space-1) 0; font: var(--ds-strong); }
+.weekday-switches label { display: grid; justify-items: center; align-content: center; gap: 4px; min-block-size: 54px; margin: 0; text-align: center; font-size: .8rem; cursor: pointer; }
 .weekday-switches input { margin: 0 auto; }
 #managementView .venue-hours-form > label { min-width: 0; margin: 0; }
 #managementView .venue-hours-form input:not([type='checkbox']) { min-width: 0; width: 100%; }

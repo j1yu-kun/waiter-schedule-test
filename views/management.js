@@ -7,6 +7,9 @@ const actionLabels = {
 	set_module: 'Настройка модуля', set_moderator: 'Изменение прав модератора',
 	set_branch_admin: 'Изменение прав администратора', enter_support: 'Вход в режим поддержки',
 	invite_branch_admin: 'Приглашение администратора', accept_branch_admin_invite: 'Принятие приглашения',
+	issue_moderator_invite: 'Приглашение модератора', accept_moderator_invite: 'Принятие приглашения модератора',
+	set_workspace_registration: 'Регистрация сотрудников',
+	organization_settings: 'Настройки организации',
 };
 
 function element(tag, content, properties = {}) {
@@ -44,6 +47,24 @@ function form(label, input, submit, handler) {
 
 function details(title, ...children) {
 	return element('details', [element('summary', title), ...children], { className: 'management-detail' });
+}
+
+function journalEntries(rows, data, full) {
+	const names = new Map([...data.organizations, ...data.branches].map(item => [item.id, item.name]));
+	const formatter = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
+	const recent = full ? rows : rows.slice(0, 3);
+	return element('ol', recent.map(row => {
+		const context = [names.get(row.organization_id), names.get(row.branch_id)].filter(Boolean).join(' · ');
+		const outcome = row.action === 'set_workspace_registration'
+			? ({ true: 'Открыта', false: 'Закрыта' })[row.target] : '';
+		const cells = [
+			element('strong', actionLabels[row.action] || 'Административное действие'),
+			element('time', formatter.format(new Date(row.occurred_at)), { dateTime: row.occurred_at }),
+		];
+		if (context || outcome) cells.push(element('span', [context, outcome].filter(Boolean).join(' · ')));
+		if (full && row.actor_id) cells.push(details('Идентификатор автора', element('code', row.actor_id)));
+		return element('li', cells);
+	}), { className: 'management-journal' });
 }
 
 function confirmManagement(title, message, action) {
@@ -104,6 +125,7 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		link.onclick = event => {
 			if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 			event.preventDefault();
+			if (link.hash === location.hash) return;
 			navigatePortal(path);
 		};
 		return link;
@@ -126,16 +148,16 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		return link;
 	};
 	const org = orgs.find(item => item.id === (organizationId || scope)) ||
-		(!platform && !organizationId && subsection && orgs.length === 1 ? orgs[0] : null);
+		(!platform && !organizationId && orgs.length === 1 ? orgs[0] : null);
 	const selectedBranch = org && data.branches.find(item => item.organization_id === org.id && item.id === branchId);
-	const branchSections = { hours: 'Часы работы и дни повышенной нагрузки', administrators: 'Администраторы',
+	const branchSections = { hours: 'Режим работы', administrators: 'Администраторы',
 		invite: 'Приглашения', registration: 'Регистрация сотрудников' };
 	const orgSections = platform ? ['branches', 'settings', 'moderators', 'subscription', 'modules'] : ['branches', 'administrators', 'settings'];
 	const valid = selectedBranch ? (!sectionName || Object.hasOwn(branchSections, sectionName)) :
 		org ? (!subsection || orgSections.includes(subsection)) :
 		(!firstSection || (platform ? ['organizations', 'journal'] : orgSections).includes(firstSection));
-	if (selectedBranch) title.textContent = sectionName && valid ? branchSections[sectionName] : selectedBranch.name;
-	else if (org && !subsection) title.textContent = org.name;
+	if (selectedBranch) title.textContent = selectedBranch.name;
+	else if (org) title.textContent = org.name;
 	panel.replaceChildren(title);
 	panel.oninput = event => {
 		const form = event.target.closest('form[data-confirm-leave]');
@@ -147,9 +169,13 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 	}
 
 	const branches = org ? branchesByOrg.get(org.id) : [];
-	const nav = (path, sections, names) => {
-		const links = element('nav', sections.map(key => tile(path + '/' + key, names[key], '')), { className: 'management-tiles' });
-		links.setAttribute('aria-label', 'Разделы управления');
+	const nav = (path, sections, names, selected, label) => {
+		const links = element('nav', sections.map(key => {
+			const link = routeLink(path + '/' + key, names[key]);
+			if (key === selected) link.setAttribute('aria-current', 'page');
+			return link;
+		}), { className: 'management-tabs' });
+		links.setAttribute('aria-label', label);
 		return links;
 	};
 	function metrics(items) {
@@ -171,32 +197,61 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		}
 		render(result.data);
 	}
-	function overview(organizationId, getItems) {
-		const host = element('div', [element('p', 'Загружаем показатели…', { role: 'status' })], { className: 'management-overview' });
-		panel.append(host);
-		return showOverview(host, organizationId, result => {
-			const items = getItems(result);
-			host.replaceChildren(items ? metrics(items) : element('p', 'Показателей пока нет.', { role: 'status' }));
-		}, host.firstElementChild);
+	function statsHost() {
+		return element('div', [element('p', 'Загружаем показатели…', { role: 'status' })]);
+	}
+	async function loadJournal(host, full) {
+		host.replaceChildren(element('p', 'Загружаем записи…', { role: 'status' }));
+		const result = await Promise.resolve(db.rpc('audit_platform_settings_read')).catch(() => null);
+		if (!current() || !host.isConnected) return;
+		if (!result || result.error) {
+			host.replaceChildren(element('p', 'Не удалось загрузить журнал.', { role: 'status' }),
+				button('Повторить загрузку журнала', () => loadJournal(host, full)));
+			return;
+		}
+		host.replaceChildren(result.data?.length ? journalEntries(result.data, data, full) :
+			element('p', 'Записей пока нет.', { role: 'status' }));
 	}
 	if (firstSection === 'journal') {
-		const rows = check(await db.rpc('audit_platform_settings_read'));
-		if (!current()) return;
-		const names = new Map([...data.organizations, ...data.branches].map(item => [item.id, item.name]));
-		panel.append(rows.length ? element('ol', rows.map(row => element('li', [
-			new Date(row.occurred_at).toLocaleString('ru-RU'), actionLabels[row.action] || row.action,
-			names.get(row.organization_id), names.get(row.branch_id), 'Автор ' + row.actor_id,
-		].filter(Boolean).join(' · ')))) : element('p', 'Записей пока нет.'));
+		const journal = element('div');
+		panel.append(journal);
+		await loadJournal(journal, true);
 		return;
 	}
 	if (platform && !firstSection && !org) {
-		const loading = overview(null, ({ platform: stats }) => stats && [
-			['Организации', stats.organization_count], ['Активные организации', stats.active_organization_count],
-			['Филиалы', stats.branch_count], ['Зарегистрированные аккаунты', stats.registered_account_count],
-			['Активные сотрудники', stats.active_employee_count],
+		const summary = statsHost();
+		summary.className = 'management-platform-overview';
+		const journal = element('div');
+		panel.append(summary, element('section', [
+			element('div', [element('h2', 'Последние административные действия'),
+				routeLink(base + '/journal', 'Весь журнал')], { className: 'management-recent-heading' }),
+			journal,
+		], { className: 'management-recent' }));
+		await Promise.all([
+			showOverview(summary, null, ({ platform: stats }) => {
+				if (!stats) {
+					summary.replaceChildren(element('p', 'Показателей пока нет.', { role: 'status' }));
+					return;
+				}
+				const totals = metrics([
+					['Организации', stats.organization_count], ['Филиалы', stats.branch_count],
+					['Зарегистрированные аккаунты', stats.registered_account_count], ['Активные сотрудники', stats.active_employee_count],
+				]);
+				const activity = element('p', 'Активные: ' + stats.active_organization_count +
+					' · Неактивные: ' + (stats.organization_count - stats.active_organization_count),
+				{ className: 'management-activity' });
+				totals.firstElementChild.append(activity);
+				if (stats.organization_count > 0) {
+					const active = element('span');
+					active.style.inlineSize = 100 * stats.active_organization_count / stats.organization_count + '%';
+					totals.firstElementChild.append(element('div', [active], {
+						className: 'management-activity-bar', ariaHidden: 'true',
+					}));
+				}
+				summary.replaceChildren(totals);
+			}, summary.firstElementChild),
+			loadJournal(journal, false),
 		]);
-		panel.append(nav(base, ['organizations', 'journal'], { ...headings, organizations: 'Открыть каталог организаций' }));
-		await loading;
 		return;
 	}
 	if (activeBranch && !platform && !subsection) panel.append(button('К рабочему филиалу', () => navigatePortal('home')));
@@ -238,7 +293,7 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 			panel.append(status);
 			await showOverview(directory, null, stats => {
 				for (const [id, summary] of summaries) {
-					const counts = stats.organizations[id];
+					const counts = stats.organizations?.[id];
 					summary.textContent = counts ? `Филиалов: ${counts.branch_count} · Сотрудников: ${counts.employee_count}` : 'Показателей пока нет';
 				}
 				status.remove();
@@ -252,52 +307,61 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 	if (selectedBranch || subsection) trail.push(routeLink(organizationPath(org), org.name));
 	if (selectedBranch) trail.push(routeLink(organizationPath(org) + '/branches', 'Филиалы'));
 	if (selectedBranch && sectionName) trail.push(routeLink(branchPath(org, selectedBranch), selectedBranch.name));
-	trail.push(element('span', title.textContent, { ariaCurrent: 'page' }));
+	trail.push(element('span', selectedBranch && sectionName ? branchSections[sectionName === 'invite' ? 'administrators' : sectionName] :
+		subsection ? headings[subsection] : title.textContent, { ariaCurrent: 'page' }));
 	if (firstSection === 'org') breadcrumbs.append(element('span', trail.flatMap((item, index) =>
 		index ? [element('span', '/', { ariaHidden: 'true' }), item] : [item]), { className: 'management-trail' }));
-	if (!selectedBranch && (!subsection || subsection === 'branches' || !platform && ['administrators', 'settings'].includes(subsection))) {
-		if (!subsection) {
-			panel.append(element('p', org.active ? 'Организация активна' : 'Организация заблокирована'),
-				element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'));
-			const loading = overview(org.id, ({ organizations }) => {
-				const stats = organizations[org.id];
-				return stats && [['Филиалы', stats.branch_count], ['Сотрудники организации', stats.employee_count]];
-			});
-			panel.append(nav(organizationPath(org), orgSections, headings));
-			if (org.slug && org.moderator && !scope) panel.append(button('Открыть пространство организации', () => {
-				location.hash = workspaceHash(org.slug, 'moderator');
-			}));
-			await loading;
-			return;
-		}
+	const orgTab = subsection === 'modules' ? 'subscription' : subsection || 'branches';
+	const orgStats = !selectedBranch && orgTab === 'branches' ? statsHost() : null;
+	if (!selectedBranch) {
+		const status = (label, active) => {
+			const node = element('span', label, { className: 'ds-status' });
+			node.dataset.tone = active ? 'success' : 'danger';
+			return node;
+		};
+		panel.append(element('div', [
+			status(org.active ? 'Организация активна' : 'Организация заблокирована', org.active),
+			status(org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт', org.subscription_enabled),
+		], { className: 'management-statuses' }));
+		if (orgStats) panel.append(orgStats);
+		const sections = platform ? ['branches', 'settings', 'moderators', 'subscription'] : orgSections;
+		panel.append(nav(organizationPath(org), sections, {
+			...headings, subscription: 'Подписка и модули',
+		}, orgTab, 'Разделы организации'));
+	}
+	if (!selectedBranch && (orgTab === 'branches' || !platform)) {
 		const suffix = subsection === 'administrators' ? '/administrators' : subsection === 'settings' ? '/hours' : '';
-		if (subsection === 'branches') panel.append(details('Добавить филиал',
-			form('Название филиала', element('input', null, { required: true, maxLength: 120 }), 'Добавить', async value => {
-				await manage('create_branch', { org: org.id, value });
-				await update();
-			})));
-		if (!branches.length) {
-			panel.append(element('p', 'Филиалов пока нет.'));
-			return;
+		const heading = { branches: 'Филиалы', administrators: 'Администраторы филиалов', settings: 'Режим работы филиалов' };
+		const toolbar = element('div', [element('h2', heading[orgTab])], { className: 'management-toolbar' });
+		if (orgTab === 'branches') {
+			toolbar.append(details('Добавить филиал',
+				form('Название филиала', element('input', null, { required: true, maxLength: 120 }), 'Добавить', async value => {
+					await manage('create_branch', { org: org.id, value });
+					await update();
+				})));
 		}
-		const showBranchCounts = !platform && subsection === 'branches';
+		if (orgTab === 'branches' && org.slug && org.moderator && !scope) {
+			toolbar.append(element('a', 'Открыть пространство организации', { href: workspaceHash(org.slug, 'moderator') }));
+		}
+		panel.append(toolbar);
 		const summaries = new Map();
 		const directory = element('div', branches.map(branch => {
-			const summary = showBranchCounts ? element('span', '', { className: 'management-summary' }) : null;
+			const summary = orgStats && !platform ? element('span', '', { className: 'management-summary' }) : null;
 			if (summary) summaries.set(branch.id, summary);
 			return tile(branchPath(org, branch) + suffix, branch.name, summary, { active: branch.active, branch: true });
 		}), { className: 'branch-cards management-directory' });
-		panel.append(directory);
-		if (showBranchCounts) {
-			const status = element('p', 'Загружаем показатели…', { role: 'status' });
-			panel.append(status);
-			await showOverview(directory, org.id, stats => {
+		panel.append(branches.length ? directory : element('p', 'Филиалов пока нет.'));
+		if (orgStats) {
+			await showOverview(orgStats, org.id, stats => {
+				const counts = stats.organizations?.[org.id];
+				orgStats.replaceChildren(counts ? metrics([
+					['Филиалы', counts.branch_count], ['Сотрудники организации', counts.employee_count],
+				]) : element('p', 'Показателей пока нет.', { role: 'status' }));
 				for (const [id, summary] of summaries) {
-					const count = stats.branches[id];
+					const count = stats.branches?.[id];
 					summary.textContent = count == null ? 'Показателей пока нет' : 'Активных сотрудников: ' + count;
 				}
-				status.remove();
-			}, status);
+			}, orgStats.firstElementChild);
 		}
 		return;
 	}
@@ -340,6 +404,7 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 
 	if (platform && !selectedBranch) {
 		if (subsection === 'settings') {
+			panel.append(element('h2', 'Настройки организации'));
 			const name = element('input', null, { required: true, maxLength: 120, value: org.name });
 			const logo = element('input', null, { type: 'url', maxLength: 1024, value: org.logo_url || '' });
 			const address = element('input', null, { readOnly: true, value: org.slug || '' });
@@ -364,7 +429,14 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 			}));
 			return;
 		}
-		if (subsection === 'modules') {
+		if (orgTab === 'subscription') {
+			panel.append(element('h2', 'Подписка'),
+				button(org.subscription_enabled ? 'Закрыть доступ по подписке' : 'Открыть доступ по подписке', async () => {
+					if (org.subscription_enabled && !await confirmManagement('Закрыть доступ по подписке?',
+						'Изменение применяется к организации «' + org.name + '».', 'Закрыть доступ')) return;
+					await manage('set_subscription', { org: org.id, value: !org.subscription_enabled });
+					await update();
+				}), element('h2', 'Доступность модулей'));
 			const rows = check(await db.rpc('management_modules', { org: org.id }));
 			if (!current()) return;
 			panel.append(rows.length ? element('ul', rows.map(row => element('li', [
@@ -377,16 +449,7 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 				element('p', 'Настраиваемых модулей нет.'));
 			return;
 		}
-		if (subsection === 'subscription') {
-			panel.append(element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'),
-				button(org.subscription_enabled ? 'Закрыть доступ по подписке' : 'Открыть доступ по подписке', async () => {
-					if (org.subscription_enabled && !await confirmManagement('Закрыть доступ по подписке?',
-						'Изменение применяется к организации «' + org.name + '».', 'Закрыть доступ')) return;
-					await manage('set_subscription', { org: org.id, value: !org.subscription_enabled });
-					await update();
-				}));
-			return;
-		}
+		panel.append(element('h2', 'Модераторы'));
 		const moderatorLink = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для модератора' });
 		panel.append(members(), details('Пригласить модератора',
 			form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
@@ -401,42 +464,76 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 	}
 
 	const branch = selectedBranch;
-	if (!branch.active && ['invite', 'registration'].includes(sectionName)) {
-		panel.append(element('p', 'Раздел недоступен для неактивного филиала.'));
-		return;
-	}
-	if (!sectionName) {
-		panel.append(element('p', branch.active ? 'Активен' : 'Доступ закрыт'),
-			nav(branchPath(org, branch), ['hours', 'administrators', ...(branch.active ? ['invite', 'registration'] : [])], branchSections));
-		if (platform) panel.append(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
-		return;
-	}
-	if (sectionName === 'administrators') {
+	const branchTab = sectionName === 'invite' ? 'administrators' : sectionName || 'hours';
+	const branchStatus = element('span', branch.active ? 'Филиал активен' : 'Филиал неактивен', { className: 'ds-status' });
+	branchStatus.dataset.tone = branch.active ? 'success' : 'danger';
+	const branchActions = [branchStatus];
+	if (platform) branchActions.push(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
+	panel.append(element('div', branchActions, { className: 'management-statuses' }),
+		nav(branchPath(org, branch), ['hours', 'administrators', 'registration'], branchSections, branchTab, 'Настройки филиала'),
+		element('h2', branchSections[branchTab]));
+	if (branchTab === 'administrators') {
+		if (branch.active) {
+			const link = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для приглашённого администратора' });
+			const invite = details('Пригласить администратора',
+				form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
+					const token = check(await db.rpc('issue_branch_admin_invite', { bid: branch.id, address }));
+					const url = new URL(location.pathname, location.origin);
+					url.hash = '/invite/' + token;
+					link.value = url.href;
+					link.hidden = false;
+					link.select();
+				}), link);
+			invite.open = sectionName === 'invite';
+			panel.append(invite);
+		} else if (sectionName === 'invite') {
+			panel.append(element('p', 'Пригласить администратора можно в активный филиал.'));
+		}
 		panel.append(members(branch));
 		return;
 	}
-	if (sectionName === 'invite') {
-		const link = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для приглашённого администратора' });
-		const invite = details('Пригласить администратора',
-			form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
-				const token = check(await db.rpc('issue_branch_admin_invite', { bid: branch.id, address }));
-				const url = new URL(location.pathname, location.origin);
-				url.hash = '/invite/' + token;
-				link.value = url.href;
-				link.hidden = false;
-				link.select();
-			}), link);
-		panel.append(invite);
-		return;
-	}
-	if (sectionName === 'registration') {
-		panel.append(element('p', 'При закрытой регистрации новые сотрудники не смогут подать заявку в этот филиал. Действующие сотрудники сохраняют доступ.'), button(
-			branch.registration_open ? 'Закрыть регистрацию сотрудников' : 'Открыть регистрацию сотрудников', async () => {
-				check(await db.rpc('set_workspace_registration', { bid: branch.id, enabled: !branch.registration_open }));
-				await update();
-			},
-		));
-		if (org.slug) panel.append(button('Скопировать ссылку регистрации', () => copyRegistrationLink(org.slug)));
+	if (branchTab === 'registration') {
+		const accessIssue = !branch.active ? 'филиал неактивен' : !org.active ? 'организация заблокирована' :
+			!org.subscription_enabled ? 'закрыт доступ по подписке' : !org.slug ? 'у организации отсутствует адрес регистрации' : '';
+		const state = element('strong', '', { className: 'ds-status' });
+		const control = element('input', null, { type: 'checkbox', role: 'switch', disabled: !branch.active });
+		const feedback = element('p', '', { role: 'status' });
+		function showRegistration() {
+			control.checked = branch.registration_open === true;
+			const open = !accessIssue && control.checked;
+			state.textContent = accessIssue ? 'Регистрация недоступна · ' + accessIssue :
+				open ? 'Регистрация открыта' : 'Регистрация закрыта';
+			state.dataset.tone = open ? 'success' : 'neutral';
+		}
+		showRegistration();
+		control.onchange = async () => {
+			const enabled = control.checked;
+			control.checked = branch.registration_open === true;
+			control.disabled = true;
+			feedback.textContent = 'Сохраняем состояние регистрации…';
+			try {
+				check(await db.rpc('set_workspace_registration', { bid: branch.id, enabled }));
+				branch.registration_open = enabled;
+				const currentBranch = tenantData?.branches.find(item => item.id === branch.id);
+				if (currentBranch) currentBranch.registration_open = enabled;
+				if (!current() || !control.isConnected) return;
+				showRegistration();
+				feedback.textContent = 'Настройка сохранена.';
+			} catch {
+				if (current() && control.isConnected) feedback.textContent = 'Не удалось сохранить. Попробуйте ещё раз.';
+			} finally {
+				control.disabled = false;
+			}
+		};
+		panel.append(element('section', [
+			state,
+			field('Разрешить подачу заявок в этот филиал', control),
+			element('p', 'При открытой регистрации новые сотрудники могут выбрать этот филиал и подать заявку. При закрытии филиал исчезает из списка. Доступ действующих сотрудников сохраняется.'),
+			...(org.slug && branch.active ? [
+				button('Скопировать ссылку регистрации организации', () => copyRegistrationLink(org.slug)),
+			] : []),
+			feedback,
+		], { className: 'management-registration' }));
 		return;
 	}
 	const venue = element('section', [element('p', 'Загружаем часы работы…', { role: 'status' })]);
@@ -453,7 +550,7 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 	const cutoff = element('input', null, { type: 'time', required: true, value: settings.cutoff ?? '' });
 	const timezone = element('input', null, { required: true, value: settings.timezone ?? 'Asia/Bishkek' });
 	const choices = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day, index) => [
-		day, element('input', null, { type: 'checkbox', checked: (settings.peak_weekdays ?? [6, 7]).includes(index+1) }),
+		day, element('input', null, { type: 'checkbox', role: 'switch', checked: (settings.peak_weekdays ?? [6, 7]).includes(index + 1) }),
 	]);
 	const peak = element('fieldset', [element('legend', 'Дни повышенной нагрузки'),
 		...choices.map(([day, input]) => field(day, input))], { className: 'weekday-switches' });

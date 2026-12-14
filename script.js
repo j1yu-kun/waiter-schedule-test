@@ -1959,6 +1959,37 @@ function restoreDisclosures(root) {
 			el.open = disclosureState.get(el.dataset.disclosure);
 	});
 }
+
+function managerTaskGroups(tasks, version, day) {
+	const groups = new Map();
+	for (const task of tasks) {
+		const shift = task.shift?.replace(/^type:/, '') || '';
+		if (!groups.has(shift)) groups.set(shift, []);
+		groups.get(shift).push(task);
+	}
+	const names = new Map(profiles.map(person => [person.id, person.name]));
+	const renderRows = rows => '<ul class="workday-task-list">' + rows.map(task =>
+		'<li><strong>' + esc(task.title) + '</strong><span>' +
+		esc(task.user_id ? names.get(task.user_id) || 'Сотрудник' : 'Без исполнителя') +
+		'</span><span class="ds-status" data-tone="' + (task.done ? 'success' : 'neutral') + '">' +
+		(task.done ? 'Выполнено' : 'Не выполнено') + '</span></li>',
+	).join('') + '</ul>';
+	return [...groups].map(([shift, rows]) => {
+		const type = version.service_snapshot?.shifts?.find(item => item.id === shift) ??
+			branchScheduling.legacy.find(item => item.id === shift);
+		const name = type?.name || (shift === 'morning' ? 'Утро' : shift === 'evening' ? 'Вечер' : shift || 'Без смены');
+		const ordered = [...rows].sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) ||
+			a.title.localeCompare(b.title, 'ru') || String(a.id).localeCompare(String(b.id)));
+		const completed = rows.filter(task => task.done).length;
+		const key = esc(JSON.stringify(['manager-tasks', version.id, day, shift]));
+		return '<section class="workday-task-shift"><div class="workday-task-heading"><h3>' + esc(name) + '</h3><p>Выполнено ' +
+			completed + ' из ' + rows.length + '</p></div>' + renderRows(ordered.slice(0, 3)) +
+			(rows.length > 3 ? '<details class="workday-task-more" data-disclosure="' + key +
+				'"><summary><span class="task-expand">Смотреть ещё</span><span class="task-collapse">Свернуть</span>' +
+				'<span class="ux-visually-hidden"> · ' + esc(name) + '</span></summary>' +
+				renderRows(ordered.slice(3)) + '</details>' : '') + '</section>';
+	}).join('');
+}
 /* Разделы смен → невыполненные/выполненные. Статус не дублируется в строке. */
 function taskGroups(tasks, prefix, editable = false, snapshot) {
 	const configured = new Set(tasks.map(task => task.shift).filter(shift => shift.startsWith('type:')));
@@ -2144,20 +2175,33 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 		return;
 	}
 	if (me.role !== 'admin') {
-		const rows = check(await db.rpc('staff_active_tasks')) || [];
+		const [result, workday] = await Promise.all([
+			db.rpc('staff_active_tasks'),
+			daily.workday().catch(() => null),
+		]);
+		const rows = check(result) || [];
 		if (token !== tasksRequest || !me) return;
 		card.hidden = false;
 		rememberDisclosures(list);
-		const dates = [...new Set(rows.map(task => task.day))];
-		const renderStaffGroups = (tasks, prefix) => dates
-			.filter(day => tasks.some(task => task.day === day))
-			.map(day => {
-				const group = tasks.filter(task => task.day === day);
-				return taskGroups(group, prefix + (day === dates[0] ? '' : day), true, group[0].service_snapshot);
-			}).join('');
 		const mine = rows.filter(task => task.user_id === me.id);
+		const dates = [...new Set(mine.map(task => task.day))];
+		const dayLabel = day => day && new Intl.DateTimeFormat('ru-RU', {
+			day: 'numeric', month: 'long', timeZone: 'UTC',
+		}).format(new Date(day + 'T12:00:00Z'));
+		const operationalDate = workday?.day && workday.day !== workday.calendar ? workday.day : null;
+		$('#workdayTaskTitle').textContent = operationalDate ? 'Задачи смены' : 'Задачи на сегодня';
+		const showCommonDate = operationalDate && dates.every(day => day === operationalDate);
+		$('#taskWorkdayDate').textContent = showCommonDate ? 'Операционный день · ' + dayLabel(operationalDate) : '';
+		$('#taskWorkdayDate').hidden = !showCommonDate;
+		const renderStaffGroups = () => dates
+			.map(day => {
+				const group = mine.filter(task => task.day === day);
+				const label = day && (dates.length > 1 || day !== (workday?.day || day) || !workday?.day)
+					? '<h3>Операционный день задач · ' + esc(dayLabel(day)) + '</h3>' : '';
+				return label + taskGroups(group, 'mine-' + day, true, group[0].service_snapshot);
+			}).join('');
 		$('#taskProgress').textContent = mine.length ? 'Выполнено ' + mine.filter(task => task.done).length + ' из ' + mine.length : '';
-		list.innerHTML = mine.length ? renderStaffGroups(mine, 'mine') : '<p>Актуальных задач нет.</p>';
+		list.innerHTML = mine.length ? renderStaffGroups() : '<p>Актуальных задач нет.</p>';
 		list.querySelectorAll('[data-task]:not(:disabled)').forEach(
 			(el) =>
 				(el.onchange = run(async () => {
@@ -2183,6 +2227,8 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 		restoreDisclosures(list);
 		return;
 	}
+	$('#workdayTaskTitle').textContent = 'Задачи на сегодня';
+	$('#taskWorkdayDate').hidden = true;
 	$('#taskProgress').textContent = '';
 	const { day: today, period: p } = await daily.workday();
 	if (token !== tasksRequest || !me) return;
@@ -2203,13 +2249,13 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	// Запоминаем действия в раскрывающихся списках, сделанные во время запроса.
 	rememberDisclosures(list);
 	const rows = check(tasks);
-	const pending = rows.filter(task => !task.done);
-	$('#taskProgress').textContent = 'Выполнено ' + (rows.length - pending.length) + ' из ' + rows.length;
-	list.innerHTML = pending.length ? '<ul class="workday-task-list">' + pending.slice(0, 5).map(task =>
-		'<li><strong>' + esc(task.title) + '</strong><span>' + esc(profiles.find(person => person.id === task.user_id)?.name ?? 'Без исполнителя') + '</span></li>',
-	).join('') + '</ul>' : '<p>Незавершённых задач нет.</p>';
-	if (pending.length > 5) list.append(portalLink('admin/tasks', 'Все задачи · ' + pending.length));
+	if (rows.length && rows.every(task => task.done)) $('#taskProgress').textContent = 'Все задачи выполнены.';
+	const focusedGroup = list.contains(document.activeElement)
+		? document.activeElement.closest('details[data-disclosure]')?.dataset.disclosure : null;
+	list.innerHTML = rows.length ? managerTaskGroups(rows, latest[0], today) : '<p>На этот операционный день задач нет.</p>';
 	restoreDisclosures(list);
+	if (focusedGroup) [...list.querySelectorAll('details[data-disclosure]')]
+		.find(group => group.dataset.disclosure === focusedGroup)?.querySelector('summary')?.focus();
 }
 // Запуск распределения для уже опубликованного графика.
 {
@@ -2408,7 +2454,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 			if (own) {
 				const shift = shifts.find(item => item.id === own.shift);
 				const zones = (shift?.intervals ?? []).map(interval => zoneSummary(own, interval)).filter(Boolean);
-				mine.innerHTML = '<p><strong>' + esc(shift ? branchScheduling.shiftLabel(shift) : own.shift) + '</strong></p>' +
+				mine.innerHTML = '<p class="workday-shift-label"><strong>' + esc(shift ? branchScheduling.shiftLabel(shift) : own.shift) + '</strong></p>' +
 					[...new Set(zones)].map(value => '<p>' + esc(value) + '</p>').join('');
 			} else {
 				mine.textContent = day === calendar ? 'Сегодня у тебя выходной' : 'На этот операционный день смены нет.';
