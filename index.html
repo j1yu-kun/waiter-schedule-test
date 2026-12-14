@@ -4,15 +4,15 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 		<title>Детский Сад</title>
+		<link rel="stylesheet" href="design-tokens.css" />
 		<link rel="stylesheet" href="style.css" />
 	</head>
 	<body>
-		<header>
+		<a class="portal-skip" href="#portalMain" hidden>К содержимому</a>
+		<header class="portal-header">
 			<div class="brand">
-				☕
-				<span>
-					Детский сад
-				</span>
+				<span class="brand-mark" aria-hidden="true">Д</span>
+				<span class="brand-name">Детский сад</span>
 			</div>
 			<div id="tenantControls" hidden>
 				<div class="header-context">
@@ -21,7 +21,7 @@
 				</div>
 				<div class="header-actions">
 				<details id="notificationCenter">
-					<summary aria-label="Уведомления"><span aria-hidden="true">🔔</span><span id="notificationCount" class="count-badge" hidden></span></summary>
+					<summary aria-label="Уведомления"><svg class="ds-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 7-3 9h18c0-2-3-1-3-9m-8 12a2 2 0 0 0 4 0"/></svg><span id="notificationCount" class="count-badge" hidden></span></summary>
 					<section class="card notification-panel" aria-label="Центр уведомлений">
 						<button id="readNotifications" class="secondary" type="button">Прочитать все</button>
 						<p id="notificationStatus" role="status"></p>
@@ -30,7 +30,7 @@
 					</section>
 				</details>
 				<details id="accountMenu">
-					<summary><span id="account"></span><span class="account-chevron" aria-hidden="true"></span></summary>
+					<summary aria-labelledby="account"><svg class="ds-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2z M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/></svg><span id="account"></span></summary>
 					<div class="account-actions">
 						<button id="openProfile" class="secondary" type="button">Мой профиль</button>
 						<button id="manageTenants" class="secondary" type="button" hidden>Управление организацией</button>
@@ -40,11 +40,25 @@
 				</div>
 			</div>
 		</header>
+		<aside class="portal-rail" hidden>
+			<div class="brand rail-brand">
+				<span class="brand-mark" aria-hidden="true">Д</span>
+				<span class="brand-name">Детский сад</span>
+			</div>
+			<p id="portalRole" class="portal-role"></p>
+			<p id="portalRailContext" class="portal-rail-context" hidden>
+				<span>Рабочее пространство</span>
+				<span id="portalRailName"></span>
+			</p>
+		</aside>
 		<nav id="portalNavigation" aria-label="Основная навигация" hidden></nav>
-		<main>
+		<main id="portalMain" tabindex="-1">
 			<nav id="portalBreadcrumbs" aria-label="Путь к разделу" hidden></nav>
+			<h1 id="portalScreenTitle" hidden></h1>
+			<nav id="portalScheduleTabs" class="ds-segments" aria-label="Разделы графика" hidden></nav>
 			<section id="portalMore" class="card" hidden>
 				<h1>Ещё</h1>
+				<p class="portal-more-desktop">Выберите раздел в боковом меню.</p>
 				<nav id="portalSecondary" aria-label="Дополнительные разделы"></nav>
 			</section>
 			<div id="status" class="toast" role="status" aria-live="polite" hidden=""></div>
@@ -145,9 +159,10 @@
 				<button id="returnFromApplications" class="secondary" type="button" hidden>В рабочий кабинет</button>
 			</section>
 			<!-- Рабочая область: выбор периода, главная и панель администратора. -->
- <section id="supportBanner" class="card support-banner" hidden>
+ <section id="supportBanner" class="support-banner" aria-label="Поддержка" hidden>
+	<svg class="ds-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10z"/></svg>
 	<span id="supportContext" role="status"></span>
-	<button id="leaveSupport" class="secondary" type="button">Выйти из режима поддержки</button>
+	<button id="leaveSupport" class="secondary" type="button">Выйти из поддержки</button>
  </section>
  <section id="directJoin" class="card narrow" hidden>
 	<p>Вы открыли приглашение в филиал.</p>
@@ -172,6 +187,13 @@
 					</button>
 				</div>
 				<div id="dashboard">
+					<section id="workdayHeader" class="workday-header">
+						<p id="workdayContext"></p><p id="workdayDate"></p>
+					</section>
+					<section id="workdayActions" class="workday-actions" hidden aria-labelledby="workdayActionsTitle">
+						<h2 id="workdayActionsTitle">Требует внимания</h2>
+						<ul id="workdayActionList"></ul>
+					</section>
 					<!-- Пожелания сотрудников на выбранный период. -->
 					<section id="availability" class="card availability-card" hidden="">
 						<details class="availability-details">
@@ -192,11 +214,23 @@
 							<button id="saveAvailability">Отправить график</button>
 						</details>
 					</section>
+					<section id="portalPreferencesState" class="ds-message" role="status">
+						<h2>Сейчас сбор пожеланий закрыт</h2>
+						<p>Форма появится, когда откроется сбор на новый период.</p>
+					</section>
+					<div class="period-navigation" id="workingSchedulePicker">
+						<label id="activeDepartmentField" hidden>Подразделение <select id="activeDepartmentFilter"></select></label>
+						<label id="calendarPeriodField">Период <select id="periodSelect"></select></label>
+						<label id="publishedPeriodField" hidden>Опубликованный период <select id="publishedPeriodSelect"></select></label>
+						<p id="publishedPeriodState" role="status" hidden></p>
+						<button id="retryPublishedPeriods" type="button" class="secondary" hidden>Повторить загрузку</button>
+					</div>
 					<div class="dashboard-grid">
 						<!-- Левая колонка: личный график, состав смены и задачи. -->
 						<div class="dashboard-left">
 							<section id="myShiftsCard" class="card personal-card" hidden="">
 								<h2>Мои смены</h2>
+								<p id="myScheduleTotals" class="hint" hidden></p>
 								<p id="myScheduleStatus" role="status" hidden></p>
 								<button id="retryMySchedule" class="secondary" type="button" hidden>Повторить загрузку</button>
 								<div id="mySchedule" hidden></div>
@@ -204,9 +238,12 @@
 									У — утро · В — вечер · Д — день · У/В — полный день · — выходной
 								</p>
 							</section>
+							<section id="shiftDetails" class="card" hidden aria-label="Детали смены"></section>
+							<section id="myWorkday" class="card" hidden aria-labelledby="myWorkdayTitle">
+								<h2 id="myWorkdayTitle">Моя смена</h2><div id="myWorkdayContent" role="status"></div>
+							</section>
 							<section class="card today-card">
-								<span class="tag">КОМАНДА</span>
-								<h2>Сегодня на смене</h2>
+								<h2>Команда по графику</h2>
 								<p id="todayDate"></p>
 								<div id="todayContent"></div>
 							</section>
@@ -219,39 +256,13 @@
 
 						<!-- Опубликованный график и переключение версий. -->
 						<section id="schedule" class="card schedule-card">
-							<span class="tag">УТВЕРЖДЕННЫЙ</span>
 							<h2>График команды</h2>
-							<div class="period-navigation">
-								<button
-									type="button"
-									class="secondary icon-button"
-									data-period-step="-1"
-									aria-label="Предыдущий период"
-								>
-									←
-								</button>
-								<label id="activeDepartmentField" hidden>Подразделение <select id="activeDepartmentFilter"></select></label>
-<div class="period-field">
-									<label class="period-picker">
-										Период
-										<select id="periodSelect"></select>
-									</label>
-								</div>
-								<button
-									type="button"
-									class="secondary icon-button"
-									data-period-step="1"
-									aria-label="Следующий период"
-								>
-									→
-								</button>
-							</div>
 							<p id="publishedInfo">Утверждённый график на выбранный период.</p>
 							<label id="versionLabel" hidden="">
 								Публикация внутри периода
 								<select id="versionSelect"></select>
 							</label>
-							<div class="schedule-scroll" id="scheduleGrid"></div>
+							<div class="schedule-scroll" id="scheduleGrid" tabindex="0" role="region" aria-label="Таблица командного графика"></div>
 						</section>
 					</div>
 				</div>
@@ -375,6 +386,7 @@
 						</section>
 </div>
 					<div class="admin-period-bar">
+						<label id="adminDepartmentField" hidden>Подразделение <select id="adminDepartmentFilter"></select></label>
 						<label>
 							Рабочий период
 							<select id="adminPeriodSelect"></select>
@@ -382,10 +394,10 @@
 						<span class="hint">Изменения применяются к выбранному периоду</span>
 					</div>
 					<div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule">
-						<details class="accordion card" id="periodManagement">
-							<summary>Управление периодами</summary>
-							<div class="accordion-body">
-
+						<section class="card" id="periodDirectory" data-schedule-panel="periods" hidden aria-labelledby="periodDirectoryTitle">
+							<h2 id="periodDirectoryTitle">Периоды подразделения</h2><div id="periodDirectoryContent"></div>
+						</section>
+						<section class="card" id="periodManagement">
 								<form id="periodForm" class="row">
 <label id="periodDepartmentField" hidden>Подразделение <select id="periodDepartment"></select></label>
 									<label>
@@ -408,8 +420,7 @@
 									</label>
 									<button>Создать период</button>
 								</form>
-<details id="periodExceptions" class="accordion">
-	<summary>Исключения для выбранного периода</summary>
+<div id="periodExceptions">
 	<form id="periodExceptionsForm" class="stack">
 		<p id="periodExceptionContext"></p><p>Изменения применяются при следующей публикации выбранного периода.</p>
 		<details><summary>Потребность на этот период</summary><div id="periodCategoryRows"></div></details>
@@ -420,28 +431,17 @@
 		</div>
 		<p id="periodExceptionStatus" role="status"></p>
 	</form>
-</details>
-								<p class="hint">
-									Новый период автоматически станет выбранным. Перед расчётом
-									проверьте доступность сотрудников.
-								</p>
-							</div>
-						</details>
-						<details class="accordion card" id="requestManagement">
-							<summary>Сбор пожеланий</summary>
-							<div class="accordion-body">
+</div>
+						</section>
+						<section class="card" id="requestManagement">
 								<p id="adminRequestStatus"></p>
 								<button id="toggleRequests" class="secondary">
 									Открыть сбор заявок
 								</button>
-							</div>
-						</details>
-						<div class="card">
+								<div id="managerPreferences" aria-live="polite"></div>
+						</section>
+						<div class="card" id="scheduleDraft" data-schedule-panel="draft">
 							<h2>Составить график</h2>
-							<p>
-								Будни: 4 утро / 4 вечер. Выходные: 5 утро / 4 вечер. Алгоритм
-								старается сократить полные дни и показывает нехватку.
-							</p>
 							<div class="row">
 								<button id="generate">Составить черновик</button>
 								<button id="editPublished" class="secondary">
@@ -919,7 +919,7 @@
 		</script>
 		<!-- tpl-table-th: table; поля: dateLabel. -->
 		<script type="text/html" id="tpl-table-th">
-			<th>{{dateLabel}}</th>
+			<th scope="col"{{today}}>{{dateLabel}}</th>
 		</script>
 		<!-- tpl-table-button: table; поля: userId, date, shiftLabel. -->
 		<script type="text/html" id="tpl-table-button">
@@ -933,12 +933,12 @@
 		</script>
 		<!-- tpl-table-td: table; поля: cell. -->
 		<script type="text/html" id="tpl-table-td">
-			<td>{{cell}}</td>
+			<td{{today}}>{{cell}}</td>
 		</script>
 		<!-- tpl-table-tr: table; поля: name, days, shiftCount, fullDayCount. -->
 		<script type="text/html" id="tpl-table-tr">
 			<tr>
-				<td>{{name}}</td>
+				<th scope="row">{{name}}</th>
 				{{days}}
 				<td>{{shiftCount}}</td>
 				<td>{{fullDayCount}}</td>
@@ -1013,14 +1013,15 @@
 		</script>
 		<!-- tpl-render-schedule-div: render-schedule; поля: hasShift, isPast, isToday, isNext, dateLabel, shiftName, markerLabel, date, shift, marker. -->
 		<script type="text/html" id="tpl-render-schedule-div">
-			<div
+			<{{tileTag}}
 				class="personal-day {{hasShift}} {{isPast}} {{isToday}} {{isNext}}"
-				aria-label="{{dateLabel}}: {{shiftName}}{{markerLabel}}"
+				aria-label="{{action}}{{dateLabel}}: {{shiftName}}{{markerLabel}}"
+				{{buttonAttributes}}
 			>
 				<span class="personal-date">{{date}}</span>
-				<strong>{{shift}}</strong>
+				<strong style="{{shiftStyle}}">{{shift}}</strong>
 				{{marker}}
-			</div>
+			</{{tileTag}}>
 		</script>
 		<!-- tpl-render-schedule-div-2: render-schedule; поля: days. -->
 		<script type="text/html" id="tpl-render-schedule-div-2">
@@ -1242,7 +1243,7 @@
 		</script>
 		<!-- tpl-list-li: list; поля: name, zone. -->
 		<script type="text/html" id="tpl-list-li">
-			<li class="crew-card">
+			<li>
 				<strong>{{name}}</strong>
 				<small class="zone-details">{{zone}}</small>
 			</li>
@@ -1262,9 +1263,9 @@
 		</script>
 		<!-- tpl-full-shift-block-div: full-shift-block; поля: heading, employees. -->
 		<script type="text/html" id="tpl-full-shift-block-div">
-			<section class="day-center">
+			<section>
 				<h3>{{heading}}</h3>
-				<ul class="crew-grid">
+				<ul>
 					{{employees}}
 				</ul>
 			</section>

@@ -57,6 +57,8 @@ async function openNotification(item, button) {
 
 function notificationRow(item) {
 	const row = document.createElement('li');
+	row.className = 'ds-notification-row';
+	row.dataset.unread = String(!item.read_at);
 	const button = document.createElement('button');
 	button.className = 'secondary';
 	button.textContent = item.title;
@@ -68,7 +70,9 @@ function notificationRow(item) {
 	time.textContent = new Date(item.created_at).toLocaleString('ru', { timeZone: 'Asia/Bishkek' });
 	const status = document.createElement('span');
 	status.textContent = item.read_at ? ' · Прочитано' : ' · Новое';
-	row.append(button, body, time, status);
+	const content = document.createElement('div');
+	content.append(button, body, time, status);
+	row.append(content);
 	return row;
 }
 

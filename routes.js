@@ -41,6 +41,20 @@ function portalRoute() {
 	return decodePortalRoute().route;
 }
 
+const schedulePages = {
+	'admin/schedule/periods': ['periods', 'Периоды'],
+	'admin/schedule/periods/create': ['create', 'Создать период'],
+	'admin/schedule/periods/settings': ['settings', 'Настройки периода'],
+	'admin/schedule/requests': ['requests', 'Пожелания'],
+	'admin/schedule': ['draft', 'Черновик'],
+	'admin/schedule/published': ['published', 'Опубликованный график'],
+	'admin/schedule/history': ['history', 'История'],
+};
+
+function schedulePage(route = portalRoute()) {
+	return schedulePages[route]?.[0] ?? (route === 'home/schedule' ? 'published' : '');
+}
+
 function workspaceHash(slug, route) {
 	return '#/' + (slug ? slug + '/' : '') + route;
 }
@@ -68,7 +82,7 @@ function navigatePortal(route) {
 	}
 	// A local navigation keeps its already verified branch.
 	if (tenantUser) resolvedWorkspaceSlug = slug || '';
-	void applyPortalRoute();
+	void applyPortalRoute('navigate');
 }
 
 async function renderWorkspaceBrand(slug, route, current) {
@@ -127,7 +141,7 @@ function portalModule(name) {
 	return (document.body.dataset.modules || '').split(' ').includes(name);
 }
 
-async function applyPortalRoute() {
+async function applyPortalRoute(transition) {
 	if (!tenantUser || !tenantData) return renderPublicRoute();
 	const visit = ++routeVisit;
 	const epoch = sessionEpoch;
@@ -147,10 +161,15 @@ async function applyPortalRoute() {
 	}
 	const allowed = adminViews.filter(view => view === 'employees' ||
 		(view === 'settings' ? portalModule('schedule') || portalModule('zones') : portalModule(view)));
-	const requested = route.startsWith('admin/') ? route.slice(6) : '';
+	const page = schedulePage(route);
+	const calendarView = ['published', 'history'].includes(page);
+	const personalView = /^home\/schedule\/personal(?:\/\d{4}-\d{2}-\d{2}\/\d+)?$/.test(route);
+	const preferenceView = /^home\/preferences(?:\/\d+)?$/.test(route);
+	const requested = calendarView ? '' : route.startsWith('admin/') ? route.split('/')[1] : '';
 	const view = me?.role === 'admin' && requested ? (
 		allowed.includes(requested) ? requested : allowed[0]
 	) : '';
+	const routeChanged = displayedPortalHash !== location.hash;
 	$('#managementView').hidden = !management;
 	$('#profileView').hidden = !profile;
 	$('#app').hidden = management || !me || registration || applications || profile;
@@ -166,14 +185,34 @@ async function applyPortalRoute() {
 	});
 	renderPortalNavigation({ management, managementRoute: scopedManagement ? 'moderator' : managementRoute, view, allowed, registration, applications });
 	$('#dashboard').hidden = !!view || route === 'home/more';
-	$('#dashboard').dataset.screen = route === 'home/schedule' && portalModule('schedule') ? 'schedule' :
+	$('#dashboard').dataset.screen =
+		portalModule('schedule') && calendarView && (me?.role === 'admin' || route === 'home/schedule') ? 'schedule' :
+		portalModule('schedule') && me?.role === 'staff' && personalView ? route === 'home/schedule/personal' ? 'personal' : 'shift' :
+		portalModule('schedule') && me?.role === 'staff' && preferenceView ? 'preferences' :
 		route === 'home/tasks' && portalModule('tasks') ? 'tasks' : 'home';
+	const screen = $('#dashboard').dataset.screen;
+	$('#calendarPeriodField').hidden = me?.role !== 'admin';
+	$('#publishedPeriodField').hidden = me?.role !== 'staff';
+	$('#versionLabel').hidden = page !== 'history' || me?.role !== 'admin' || !$('#versionSelect').options.length;
+	if ($('#dashboard').dataset.screen === 'preferences') {
+		const availability = $('#availability details');
+		if (availability) availability.open = true;
+	}
 	$('#admin').hidden = !view;
 	$('#dashboardButton').setAttribute('aria-pressed', String(!view));
 	$('#adminTab').setAttribute('aria-pressed', String(!!view));
 	if (view) {
 		adminTabs.forEach(button => { button.hidden = !allowed.includes(button.dataset.adminTab); });
 		openAdminTab(view);
+		if (view === 'schedule') {
+			$('#periodDirectory').hidden = page !== 'periods';
+			$('#periodManagement').hidden = !['create', 'settings'].includes(page);
+			$('#periodForm').hidden = page !== 'create';
+			$('#periodExceptions').hidden = page !== 'settings';
+			$('#requestManagement').hidden = page !== 'requests';
+			$('#scheduleDraft').hidden = page !== 'draft';
+			$('.admin-period-bar').hidden = page === 'create';
+		} else $('.admin-period-bar').hidden = false;
 		syncPeriodNavigation();
 	}
 	try {
@@ -207,6 +246,14 @@ async function applyPortalRoute() {
 		if (applications) return;
 		if (management) {
 			const panel = $('#managementView');
+			if (routeChanged) {
+				const state = document.createElement('p');
+				state.id = 'managementTitle';
+				state.setAttribute('role', 'status');
+				state.textContent = 'Загружаем раздел…';
+				panel.replaceChildren(state);
+				panel.setAttribute('aria-busy', 'true');
+			}
 			await loadPortalView('management');
 			if (visit === routeVisit && epoch === sessionEpoch) {
 				await window.renderManagement(panel, tenantData, () => visit === routeVisit && epoch === sessionEpoch, scopedManagement ? org.id : null);
@@ -214,17 +261,47 @@ async function applyPortalRoute() {
 			return;
 		}
 		if (!view) {
-			if (me && homeDailyStale) await refreshHomeDaily();
+			const current = () => visit === routeVisit && epoch === sessionEpoch;
+			if (screen === 'preferences') {
+				const id = route.split('/')[2];
+				const request = id ? periods.find(item => String(item.id) === id && item.requests_open) :
+					period()?.requests_open ? period() : periods.find(item => item.requests_open);
+				if (request && request.id !== period()?.id) {
+					$('#periodSelect').value = request.id;
+					await loadPeriod({ daily: false });
+				}
+				if (!current()) return;
+				if (request) renderAvailability();
+				else $('#availability').hidden = true;
+			}
+			if (screen === 'shift' || screen === 'personal' || screen === 'schedule' && me?.role === 'staff') {
+				await preparePublishedSchedule(current);
+			} else if (screen === 'schedule' && me?.role === 'admin') renderSchedule();
+			if (me && ['home', 'tasks'].includes(screen) && (homeDailyStale || Date.now() - homeDailyRefreshedAt >= 60000)) {
+				await refreshHomeDaily();
+			}
 			return;
 		}
 	if (deferredViews.includes(view)) await loadPortalView(view);
 	if (view === 'settings') await loadPortalView('branch-operations');
 		if (visit !== routeVisit || epoch !== sessionEpoch) return;
-		if (view === 'schedule') await ensureScheduleEditor();
+		if (view === 'schedule' && page === 'draft') await ensureScheduleEditor();
+		if (view === 'schedule' && page === 'periods') await renderPeriodDirectory();
+		if (view === 'schedule' && page === 'requests') await renderManagerPreferences(() => visit === routeVisit && epoch === sessionEpoch);
+		if (view === 'schedule' && page === 'settings') await loadPeriodExceptions();
 		if (view === 'employees') await loadRegistrationRequests();
 		if (visit === routeVisit && epoch === sessionEpoch) document.dispatchEvent(new Event('portal:view-' + view));
 	} catch (error) {
 		if (visit === routeVisit && epoch === sessionEpoch) notice('Ошибка: ' + error.message);
+	} finally {
+		if (visit === routeVisit && epoch === sessionEpoch) {
+			const panel = $('#managementView');
+			panel.removeAttribute('aria-busy');
+			if (management && routeChanged && panel.firstElementChild?.role === 'status') {
+				panel.firstElementChild.textContent = 'Не удалось загрузить раздел.';
+			}
+			if (transition) restorePortalPosition(transition, visit);
+		}
 	}
 }
 
@@ -242,28 +319,41 @@ function onRouteChange() {
 		return;
 	}
 	if (tenantUser && (adminInviteFromRoute() || routeInvite('moderator-invite'))) scheduleAuthCheck();
-	void applyPortalRoute();
+	void applyPortalRoute('history');
 }
 window.addEventListener('hashchange', onRouteChange);
 window.addEventListener('popstate', onRouteChange);
 
 function resetPortalNavigation() {
-	for (const id of ['portalNavigation', 'portalBreadcrumbs', 'portalMore']) {
+	for (const id of ['portalNavigation', 'portalBreadcrumbs', 'portalMore', 'portalScheduleTabs', 'portalScreenTitle']) {
 		$('#' + id).hidden = true;
 	}
+	$('.portal-rail').hidden = true;
+	$('.portal-skip').hidden = true;
 	document.body.classList.remove('portal-shell');
+	history.scrollRestoration = 'auto';
+	portalScroll.clear();
+	portalFocus.clear();
+	displayedPortalHash = undefined;
+	displayedPortalState = undefined;
 }
 
 const portalScroll = new Map();
+const portalFocus = new Map();
 let displayedPortalHash;
 let displayedPortalState;
 const navigationIcons = {
 	home: 'M3 11l9-8 9 8v9h-6v-6H9v6H3z',
+	overview: 'M3 4h18v16H3z M3 12h18 M12 4v16',
+	organization: 'M4 21V7l8-4 8 4v14 M2 21h20 M9 21v-4h6v4 M8 9h1m6 0h1 M8 13h1m6 0h1',
+	branch: 'M3 9h18v12H3z M2 9l2-5h16l2 5 M8 21v-8h8v8',
 	schedule: 'M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4',
-	tasks: 'M4 3h16v18H4z M7 11l2 2 4-5 M7 17h9',
+	tasks: 'M4 3h16v18H4z M7 10l2 2 4-5 M7 17h9',
 	zones: 'M3 4h18v16H3z M3 12h18 M12 4v16',
-	employees: 'M4 20v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2z M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
-	more: 'M4 12h2 M11 12h2 M18 12h2',
+	employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0m4-4a4 4 0 0 1 0 8',
+	settings: 'M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6',
+	preference: 'M3 20h18M5 15l10-10 4 4-10 10H5v-4m9-9 4 4',
+	more: 'M4 12h2m5 0h2m5 0h2',
 };
 
 function canLeavePortal() {
@@ -273,7 +363,99 @@ function canLeavePortal() {
 }
 
 function rememberPortalScroll() {
-	if (displayedPortalHash !== undefined) portalScroll.set(displayedPortalHash, window.scrollY);
+	if (displayedPortalHash === undefined) return;
+	portalScroll.set(displayedPortalHash, window.scrollY);
+	const control = document.activeElement;
+	const href = control?.closest('a[href]')?.getAttribute('href');
+	if (href || control?.id) portalFocus.set(displayedPortalHash, { id: control.id, href });
+}
+
+function restorePortalPosition(transition, visit) {
+	const hash = location.hash;
+	requestAnimationFrame(() => {
+		if (visit !== routeVisit || location.hash !== hash) return;
+		const remembered = transition === 'history' ? portalFocus.get(hash) : null;
+		const control = remembered?.id && document.getElementById(remembered.id);
+		const link = remembered?.href && [...document.querySelectorAll('a[href]')].find(anchor =>
+			anchor.getAttribute('href') === remembered.href && anchor.getClientRects().length);
+		const heading = [...document.querySelectorAll('#portalMain h1')].find(node => node.getClientRects().length);
+		const destination = (control && control.getClientRects().length && control) || link || heading || $('#portalMain');
+		if (destination === heading) heading.tabIndex = -1;
+		destination.focus({ preventScroll: true });
+		window.scrollTo(0, transition === 'history' ? portalScroll.get(hash) ?? 0 : 0);
+	});
+}
+
+function portalLink(path, label, icon) {
+	const anchor = document.createElement('a');
+	const slug = /^(platform|organization)(\/|$)/.test(path) ? '' : decodePortalRoute().slug || activeOrganization()?.slug;
+	anchor.href = workspaceHash(slug, path);
+	if (icon) {
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		const stroke = document.createElementNS(svg.namespaceURI, 'path');
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.classList.add('ds-icon');
+		stroke.setAttribute('d', navigationIcons[icon]);
+		svg.append(stroke);
+		anchor.append(svg);
+	}
+	const caption = document.createElement('span');
+	caption.textContent = label;
+	anchor.append(caption);
+	anchor.onclick = event => {
+		if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+		event.preventDefault();
+		navigatePortal(path);
+	};
+	return anchor;
+}
+
+function portalNavigationItems(management, managementRoute, allowed) {
+	if (management) {
+		if (managementRoute === 'platform') return [
+			['platform', 'Обзор', 'overview'],
+			['platform/organizations', 'Организации', 'organization'],
+		];
+		return [
+			[managementRoute, 'Обзор', 'overview'],
+			[managementRoute + '/branches', 'Филиалы', 'branch'],
+			[managementRoute + '/administrators', 'Администраторы', 'employees', 'Доступ'],
+			[managementRoute + '/settings', 'Настройки', 'settings'],
+		];
+	}
+	if (me?.role === 'admin') return [
+		['home', 'Сегодня', 'home'],
+		allowed.includes('schedule') && ['admin/schedule', 'График', 'schedule'],
+		allowed.includes('tasks') && ['admin/tasks', 'Задачи', 'tasks'],
+		allowed.includes('zones') && ['admin/zones', 'Зоны', 'zones', null, true],
+		allowed.includes('employees') && ['admin/employees', 'Сотрудники', 'employees', 'Люди'],
+		allowed.includes('settings') && ['admin/settings', 'Настройки филиала', 'settings', null, true],
+	].filter(Boolean);
+	return [
+		['home', 'Сегодня', 'home'],
+		portalModule('schedule') && ['home/schedule/personal', 'График', 'schedule'],
+		portalModule('tasks') && ['home/tasks', 'Задачи', 'tasks'],
+		portalModule('schedule') && ['home/preferences', 'Пожелания', 'preference'],
+	].filter(Boolean);
+}
+
+function activePortalNavigationPath(route, management, managementRoute, view) {
+	if (view) return 'admin/' + view;
+	if (management) {
+		if (route === 'home/profile' || route === 'home/more') return route;
+		if (managementRoute === 'platform') return route.includes('/org/') || route === 'platform/organizations'
+			? 'platform/organizations' : 'platform';
+		const subsection = route.split('/').at(-1);
+		if (['branches', 'administrators', 'settings'].includes(subsection)) return managementRoute + '/' + subsection;
+		if (route.includes('/branches/')) return managementRoute + '/branches';
+		return managementRoute;
+	}
+	if (route === 'home/schedule') return me?.role === 'admin' ? 'admin/schedule' : 'home/schedule/personal';
+	if (route.startsWith('home/schedule/personal/')) return 'home/schedule/personal';
+	if (route.startsWith('home/preferences/')) return 'home/preferences';
+	if (route.startsWith('admin/schedule/')) return 'admin/schedule';
+	return route || 'home';
 }
 
 function renderPortalNavigation({ management, managementRoute, view, allowed, registration, applications }) {
@@ -283,85 +465,124 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 	const navigation = $('#portalNavigation');
 	const crumbs = $('#portalBreadcrumbs');
 	const moreScreen = $('#portalMore');
-	navigation.hidden = crumbs.hidden = !enabled;
+	const tabs = $('#portalScheduleTabs');
+	const title = $('#portalScreenTitle');
+	navigation.hidden = crumbs.hidden = $('.portal-rail').hidden = $('.portal-skip').hidden = !enabled;
+	tabs.hidden = title.hidden = true;
 	moreScreen.hidden = !enabled || route !== 'home/more';
 	document.body.classList.toggle('portal-shell', enabled);
+	history.scrollRestoration = enabled ? 'manual' : 'auto';
 	displayedPortalHash = location.hash;
 	displayedPortalState = history.state;
 	if (!enabled) return;
 
-	const primary = [];
-	const secondary = [];
-	if (management) {
-		primary.push([managementRoute, 'Организации', 'home']);
-		if (me) secondary.push(['home', 'Рабочий кабинет', 'home']);
-	} else {
-		primary.push(['home', 'Главная', 'home']);
-		if (portalModule('schedule')) primary.push(['home/schedule', 'График', 'schedule']);
-		if (me?.role === 'staff' && portalModule('tasks')) primary.push(['home/tasks', 'Задачи', 'tasks']);
-		const managementLinks = [
-			['admin/schedule', 'Составление графика', 'schedule'],
-			['admin/tasks', 'Задачи', 'tasks'],
-			['admin/zones', 'Зоны', 'zones'],
-			['admin/employees', 'Сотрудники', 'employees'],
-			['admin/settings', 'Настройки филиала', 'more'],
-		].filter(([path]) => me?.role === 'admin' && allowed.includes(path.slice(6)));
-		for (const item of managementLinks) {
-			const target = primary.length < 4 && ['tasks', 'zones'].includes(item[2]) ? primary : secondary;
-			target.push(item);
+	const items = portalNavigationItems(management, managementRoute, allowed);
+	const more = items.filter(item => item[4]);
+	const active = activePortalNavigationPath(route, management, managementRoute, view);
+	const navLink = ([path, label, icon, mobileLabel, desktopOnly]) => {
+		const anchor = portalLink(path, label, icon);
+		if (path === active) anchor.setAttribute('aria-current', 'page');
+		if (desktopOnly) anchor.classList.add('portal-desktop-only');
+		if (mobileLabel) {
+			anchor.lastElementChild.className = 'portal-label-desktop';
+			const caption = document.createElement('span');
+			caption.className = 'portal-label-mobile';
+			caption.textContent = mobileLabel;
+			anchor.append(caption);
 		}
-		if (managementRoute) secondary.push([managementRoute, 'Организации', 'home']);
-	}
-	secondary.push(['home/profile', 'Мой профиль', 'employees']);
-	const activePath = view ? 'admin/' + view : management && route !== 'home/more' && route !== 'home/profile' ? managementRoute : route || 'home';
-	const pathSlug = path => /^(platform|organization)$/.test(path) ? '' : slug || activeOrganization()?.slug;
-	const link = ([path, label, icon], active = false) => {
-		const anchor = document.createElement('a');
-		anchor.href = workspaceHash(pathSlug(path), path);
-		if (active) anchor.setAttribute('aria-current', 'page');
-		if (icon) {
-			const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-			const stroke = document.createElementNS(svg.namespaceURI, 'path');
-			svg.setAttribute('viewBox', '0 0 24 24');
-			svg.setAttribute('aria-hidden', 'true');
-			stroke.setAttribute('d', navigationIcons[icon]);
-			svg.append(stroke);
-			anchor.append(svg);
-		}
-		const caption = document.createElement('span');
-		caption.textContent = label;
-		anchor.append(caption);
-		anchor.onclick = event => {
-			if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-			event.preventDefault();
-			navigatePortal(path);
-		};
 		return anchor;
 	};
-	navigation.replaceChildren(...primary.map(item => link(item, item[0] === activePath)),
-		link(['home/more', 'Ещё', 'more'], route === 'home/more' || secondary.some(([path]) => path === activePath)));
-	$('#portalSecondary').replaceChildren(...secondary.map(item => link(item, item[0] === activePath)));
-	const root = primary[0];
-	const page = [...primary, ...secondary].find(([path]) => path === activePath);
-	const back = document.createElement('button');
-	back.type = 'button';
-	back.className = 'secondary';
-	back.textContent = '← Назад';
-	back.onclick = () => history.state?.portalBack ? history.back() : navigatePortal(root[0]);
-	crumbs.replaceChildren();
-	if (activePath !== root[0] || route.includes('/org/')) {
-		crumbs.append(back, link(root.slice(0, 2)));
-		const label = document.createElement('span');
-		const [, , organizationId, , branchId] = route.split('/');
-		const organization = management && tenantData.organizations.find(item => item.id === organizationId &&
-			(tenantData.platform_admin || item.moderator) && (managementRoute !== 'moderator' || item.slug === slug));
-		const branch = organization && tenantData.branches.find(item =>
-			item.id === branchId && item.organization_id === organization.id);
-		label.textContent = branch?.name || organization?.name || (route === 'home/more' ? 'Ещё' : page?.[1] || 'Раздел');
-		crumbs.append(label);
+	const focus = navigation.contains(document.activeElement) && document.activeElement.getAttribute('href');
+	const navLinks = items.map(navLink);
+	if (more.length) {
+		const link = navLink(['home/more', 'Ещё', 'more']);
+		link.classList.add('portal-mobile-only');
+		if (more.some(([path]) => active === path)) link.setAttribute('aria-current', 'page');
+		navLinks.push(link);
 	}
-	const hash = location.hash;
-	requestAnimationFrame(() => {
-		if (location.hash === hash) window.scrollTo(0, portalScroll.get(hash) ?? 0);
-	});
+	navigation.replaceChildren(...navLinks);
+	if (focus) navLinks.find(anchor => anchor.getAttribute('href') === focus)?.focus({ preventScroll: true });
+	$('#portalSecondary').replaceChildren(...more.map(([path, label, icon]) => portalLink(path, label, icon)));
+	if (!more.length && route === 'home/more') {
+		const overview = portalLink(items[0][0], 'Перейти на главную');
+		$('#portalSecondary').append(overview);
+	}
+
+	const currentBranch = tenantData.branches.find(branch => branch.id === activeBranch);
+	const organization = tenantData.organizations.find(item => item.slug === slug || item.id === currentBranch?.organization_id);
+	const name = management
+		? (managementRoute === 'platform' ? 'Платформа' : organization?.name || 'Управление организацией')
+		: [organization?.name, currentBranch?.name].filter(Boolean).join(' · ');
+	$('.header-context').dataset.global = String(Boolean(management));
+	if (name) $('#tenantMessage').textContent = $('#tenantMessage').title = name;
+	$('#portalRole').textContent = management ? (managementRoute === 'platform' ? 'Владелец платформы' : 'Модератор организации')
+		: me?.role === 'admin' ? 'Менеджер филиала' : 'Официант';
+	$('#portalRailName').textContent = name;
+	$('#portalRailContext').hidden = !name;
+	$('#supportBanner').hidden = !supportReady || Boolean(management);
+
+	const schedules = !management && portalModule('schedule') && (route.startsWith('home/schedule') || route.startsWith('admin/schedule'));
+	if (schedules) {
+		const pages = me?.role === 'admin' ? [
+			['admin/schedule/periods', 'Периоды'], ['admin/schedule/requests', 'Пожелания'],
+			['admin/schedule', 'Черновик'], ['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История'],
+		] : [
+			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Команда'],
+		];
+		tabs.hidden = false;
+		tabs.replaceChildren(...pages.map(([path, label]) => {
+			const anchor = portalLink(path, label);
+			if (route === path || path === 'admin/schedule/periods' && route.startsWith(path + '/') ||
+				path === 'admin/schedule/published' && route === 'home/schedule' ||
+				path === 'home/schedule/personal' && route.startsWith(path + '/')) anchor.setAttribute('aria-current', 'page');
+			return anchor;
+		}));
+	}
+	if (!management && !['home/more', 'home/profile'].includes(route)) {
+		title.hidden = false;
+		title.textContent = me?.role === 'admin' && schedulePages[route] ? schedulePages[route][1]
+			: route === 'home/schedule' ? 'Командный график'
+			: route === 'home/schedule/personal' && portalModule('schedule') ? 'Мой график'
+			: route.startsWith('home/schedule/personal/') && portalModule('schedule') ? 'Детали смены'
+			: (!route || route === 'home') && me?.role === 'staff' ? me.name
+			: (!route || route === 'home') && me?.role === 'admin' ? 'Рабочий день'
+			: route === 'home/tasks' && me.role === 'staff' && portalModule('tasks') ? 'Мои задачи'
+			: items.find(([path]) => path === active)?.[1] || 'Сегодня';
+	}
+
+	crumbs.replaceChildren();
+	const managerScheduleChild = me?.role === 'admin' && route.startsWith('admin/schedule/');
+	const staffShiftChild = me?.role === 'staff' && route.startsWith('home/schedule/personal/');
+	if (route.includes('/org/') || route === 'home/profile' || managerScheduleChild || staffShiftChild) {
+		const root = management && managementRoute === 'platform' ? 'platform/organizations' : items[0][0];
+		const back = document.createElement('button');
+		back.type = 'button';
+		back.className = 'secondary';
+		back.textContent = 'Назад';
+		back.onclick = () => {
+			if (history.state?.portalBack) history.back();
+			else {
+				const parent = crumbs.querySelector('.management-trail a:last-of-type');
+				if (parent) parent.click();
+				else navigatePortal(managerScheduleChild ? 'admin/schedule/periods' : staffShiftChild ? 'home/schedule/personal' : root);
+			}
+		};
+		crumbs.append(back);
+		if (managerScheduleChild && route !== 'admin/schedule/periods') crumbs.append(portalLink('admin/schedule/periods', 'Периоды графика'));
+		if (staffShiftChild) crumbs.append(portalLink('home/schedule/personal', 'Мой график'));
+	}
 }
+
+document.querySelector('.portal-skip').addEventListener('click', event => {
+	event.preventDefault();
+	$('#portalMain').focus();
+});
+
+function updatePortalKeyboard() {
+	const field = document.activeElement?.matches('input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"]), textarea, [contenteditable="true"]');
+	const keyboard = field && window.visualViewport && window.innerHeight - window.visualViewport.height > 120;
+	document.body.classList.toggle('portal-keyboard', Boolean(keyboard));
+}
+window.visualViewport?.addEventListener('resize', updatePortalKeyboard);
+document.addEventListener('focusin', updatePortalKeyboard);
+document.addEventListener('focusout', () => requestAnimationFrame(updatePortalKeyboard));

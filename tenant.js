@@ -39,7 +39,7 @@ function renderTenantControls(data, operational) {
  $('#branchPickerLabel').hidden=!operational.length || (operational.length===1 && !!activeBranch);
  $('.header-context').classList.toggle('context-in-picker', !!activeBranch && !$('#branchPickerLabel').hidden);
  const orgs=data.organizations.filter(o=>data.platform_admin||o.moderator);
- $('#manageTenants').hidden=!data.platform_admin && !orgs.length;
+ $('#manageTenants').hidden=supportReady || !data.platform_admin && !orgs.length;
  const route = data.platform_admin ? 'platform' : 'organization';
  $('#manageTenants').textContent = data.platform_admin ? 'Панель платформы' : 'Панель организации';
  $('#manageTenants').onclick = () => {
@@ -61,7 +61,7 @@ async function resolveTenant(user,epoch) {
  const data=check(await db.rpc('workspace_contexts'));
  if(epoch!==sessionEpoch || exitingSession)return null;
  if(!data.active_session){expireSession('Доступ отозван.');return null;}
- const { slug } = decodePortalRoute();
+ const { slug, route } = decodePortalRoute();
  const workspace = data.organizations.find(org => org.slug === slug && org.active);
  const operational=data.branches.filter(b=>b.role && (data.platform_admin||b.active));
  const eligible=slug ? operational.filter(b=>b.organization_id===workspace?.id) : operational;
@@ -78,7 +78,8 @@ async function resolveTenant(user,epoch) {
  const adminRoute = !!slug && portalRoute().startsWith('admin/');
  const workingChoices = adminRoute && eligible.some(b => b.role === 'branch_admin') ?
   eligible.filter(b => b.role === 'branch_admin') : eligible;
- const selected=eligible.find(b=>b.id===activeBranch) || workingChoices.find(b=>b.id===saved) ||
+ const ownerGlobal = data.platform_admin && !slug && (!route || /^platform(?:\/|$)/.test(route) || route === 'home/profile');
+ const selected=ownerGlobal ? null : eligible.find(b=>b.id===activeBranch) || workingChoices.find(b=>b.id===saved) ||
   (!data.platform_admin && (slug || workingChoices.length===1) ? workingChoices[0] : null);
  const newRole=selected?.role||'';
  if(tenantRole && tenantRole!==newRole){document.querySelector('main').hidden=true;location.reload();return null;}
@@ -96,7 +97,16 @@ async function resolveTenant(user,epoch) {
  renderTenantControls(data,operational);
  if(!activeBranch){
   $('#login').hidden=true;$('#sessionStatus').hidden=true;$('#app').hidden=true;
-  $('#tenantMessage').textContent=slug && !workspace?'Доступ к организации не предоставлен.':operational.length?'Выберите филиал для работы':data.platform_admin||data.organizations.some(o=>o.moderator)?'Управление организацией':'Для доступа требуется одобрение администратора филиала.';
+  if (ownerGlobal) $('#tenantMessage').textContent = 'Платформа';
+  else if (slug && !workspace) $('#tenantMessage').textContent = 'Доступ к организации не предоставлен.';
+  else if (workspace?.moderator) $('#tenantMessage').textContent = workspace.name;
+  else if (/^organization(?:\/|$)/.test(route) && data.organizations.some(org => org.moderator)) {
+   $('#tenantMessage').textContent = 'Управление организацией';
+  } else {
+   $('#tenantMessage').textContent = operational.length ? 'Выберите филиал для работы' :
+    data.organizations.some(org => org.moderator) ? 'Управление организацией' :
+    'Для доступа требуется одобрение администратора филиала.';
+  }
   $('#tenantMessage').title = $('#tenantMessage').textContent;
   startPortalSync();
   if ($('#managementView').hidden && $('#profileView').hidden) void applyPortalRoute();
@@ -114,7 +124,7 @@ async function resolveTenant(user,epoch) {
  $('#tenantMessage').title = contextName;
  $('#branchPicker').title = contextName;
  $('#supportBanner').hidden = !supportReady;
- $('#supportContext').textContent = supportReady ? 'Режим поддержки · ' + contextName : '';
+ $('#supportContext').textContent = supportReady ? 'Поддержка · ' + contextName : '';
  if (me?.role === 'admin' && portalRoute().startsWith('admin/')) {
   const view = portalRoute().slice(6);
   const module = view === 'settings' ? 'zones' : view;

@@ -2,6 +2,7 @@
 const moduleLabels = { schedule: 'Графики', tasks: 'Задачи', zones: 'Зоны' };
 const actionLabels = {
 	create_org: 'Создание организации', create_branch: 'Создание филиала',
+	update_org: 'Редактирование организации',
 	set_org_active: 'Изменение доступа к организации', set_subscription: 'Изменение подписки',
 	set_module: 'Настройка модуля', set_moderator: 'Изменение прав модератора',
 	set_branch_admin: 'Изменение прав администратора', enter_support: 'Вход в режим поддержки',
@@ -45,6 +46,23 @@ function details(title, ...children) {
 	return element('details', [element('summary', title), ...children], { className: 'management-detail' });
 }
 
+function confirmManagement(title, message, action) {
+	const heading = element('h2', title, { id: 'managementConfirmTitle' });
+	const cancel = element('button', 'Отмена', { className: 'secondary', value: 'cancel', autofocus: true });
+	const submit = element('button', action, { className: 'ds-danger', value: 'confirm' });
+	const body = element('form', [heading, element('p', message),
+		element('div', [cancel, submit], { className: 'ds-dialog-actions' })], { method: 'dialog' });
+	const dialog = element('dialog', [body], { className: 'ds-dialog' });
+	dialog.setAttribute('aria-labelledby', heading.id);
+	document.body.append(dialog);
+	dialog.showModal();
+	return new Promise(resolve => dialog.addEventListener('close', () => {
+		const confirmed = dialog.returnValue === 'confirm';
+		dialog.remove();
+		resolve(confirmed);
+	}, { once: true }));
+}
+
 async function manage(action, { org, branch, user, value } = {}) {
 	return check(await db.rpc('manage_tenant', {
 		p_action: action, p_org: org ?? null, p_branch: branch ?? null,
@@ -57,23 +75,32 @@ async function manage(action, { org, branch, user, value } = {}) {
 window.renderManagement = async function (panel, data, current, scope = null) {
 	const platform = data.platform_admin;
 	const orgs = data.organizations.filter(org => (platform || org.moderator) && (!scope || org.id === scope));
-	const update = async () => {
+	const branchesByOrg = new Map(orgs.map(org => [org.id, []]));
+	for (const branch of data.branches) {
+		const directory = branchesByOrg.get(branch.organization_id);
+		if (directory) {
+			directory.push(branch);
+		}
+	}
+	const update = async (destination) => {
 		const next = check(await db.rpc('workspace_contexts'));
 		if (!current()) return;
 		tenantData = next;
-		await window.renderManagement(panel, next, current, scope);
+		if (destination) navigatePortal(destination);
+		else await window.renderManagement(panel, next, current, scope);
 		notice('Изменение сохранено.');
 	};
-	const title = element('h1', platform ? 'Панель платформы' : 'Панель организации', { id: 'managementTitle' });
-	const [, , organizationId, , branchId, sectionName] = portalRoute().split('/');
+	const [, firstSection, organizationId, organizationSection, branchId, sectionName] = portalRoute().split('/');
 	const base = scope ? 'moderator' : platform ? 'platform' : 'organization';
+	const subsection = !branchId && (firstSection === 'org' ? organizationSection : firstSection);
+	const headings = { organizations: 'Организации', branches: 'Филиалы', administrators: 'Администраторы',
+		settings: 'Настройки организации', moderators: 'Модераторы', subscription: 'Подписка',
+		modules: 'Доступность модулей', journal: 'Журнал административных вмешательств' };
+	const title = element('h1', headings[subsection] || 'Обзор', { id: 'managementTitle' });
 	const organizationPath = item => base + '/org/' + item.id;
 	const branchPath = (item, branch) => organizationPath(item) + '/branches/' + branch.id;
-	const tile = (path, name, summary, logo) => {
-		const link = element('a', [
-			element('strong', name), ...(summary ? [element('span', summary)] : []),
-		], { className: 'management-tile', href: workspaceHash(scope ? decodePortalRoute().slug : '', path) });
-		if (logo) link.prepend(element('img', null, { src: logo, alt: '', referrerPolicy: 'no-referrer', width: 40, height: 40 }));
+	const routeLink = (path, label) => {
+		const link = element('a', label, { href: workspaceHash(scope ? decodePortalRoute().slug : '', path) });
 		link.onclick = event => {
 			if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 			event.preventDefault();
@@ -81,19 +108,98 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		};
 		return link;
 	};
-	const org = orgs.find(item => item.id === (organizationId || scope));
+	const tile = (path, name, summary, appearance) => {
+		const link = routeLink(path);
+		link.className = 'management-tile';
+		const heading = element('strong', name);
+		if (appearance) {
+			const emblem = appearance.logo
+				? element('img', null, { src: appearance.logo, alt: '', referrerPolicy: 'no-referrer', width: 48, height: 48 })
+				: element('span', name.trim().slice(0, 1), { className: 'ds-tile-emblem', ariaHidden: 'true' });
+			const tone = element('span', appearance.active ? appearance.branch ? 'Активен' : 'Активна' : 'Доступ закрыт',
+				{ className: 'ds-status' });
+			tone.dataset.tone = appearance.active ? 'success' : 'danger';
+			link.classList.add('is-square');
+			link.append(element('span', [emblem, heading, tone], { className: 'ds-tile-face' }));
+		} else link.append(heading);
+		if (summary) link.append(typeof summary === 'string' ? element('span', summary) : summary);
+		return link;
+	};
+	const org = orgs.find(item => item.id === (organizationId || scope)) ||
+		(!platform && !organizationId && subsection && orgs.length === 1 ? orgs[0] : null);
 	const selectedBranch = org && data.branches.find(item => item.organization_id === org.id && item.id === branchId);
+	const branchSections = { hours: 'Часы работы и дни повышенной нагрузки', administrators: 'Администраторы',
+		invite: 'Приглашения', registration: 'Регистрация сотрудников' };
+	const orgSections = platform ? ['branches', 'settings', 'moderators', 'subscription', 'modules'] : ['branches', 'administrators', 'settings'];
+	const valid = selectedBranch ? (!sectionName || Object.hasOwn(branchSections, sectionName)) :
+		org ? (!subsection || orgSections.includes(subsection)) :
+		(!firstSection || (platform ? ['organizations', 'journal'] : orgSections).includes(firstSection));
+	if (selectedBranch) title.textContent = sectionName && valid ? branchSections[sectionName] : selectedBranch.name;
+	else if (org && !subsection) title.textContent = org.name;
 	panel.replaceChildren(title);
 	panel.oninput = event => {
 		const form = event.target.closest('form[data-confirm-leave]');
 		if (form) form.dataset.unsaved = '';
 	};
-	if (organizationId && !org || branchId && !selectedBranch) {
+	if (!valid || organizationId && !org || branchId && !selectedBranch) {
 		panel.append(element('p', 'Раздел недоступен.'), tile(base, 'Организации', 'Перейти к списку'));
 		return;
 	}
 
-	if (activeBranch && !platform) panel.append(button('К рабочему филиалу', () => navigatePortal('home')));
+	const branches = org ? branchesByOrg.get(org.id) : [];
+	const nav = (path, sections, names) => {
+		const links = element('nav', sections.map(key => tile(path + '/' + key, names[key], '')), { className: 'management-tiles' });
+		links.setAttribute('aria-label', 'Разделы управления');
+		return links;
+	};
+	function metrics(items) {
+		return element('dl', items.map(([label, value]) => element('div', [
+			element('dt', label), element('dd', String(value)),
+		])), { className: 'management-metrics' });
+	}
+	async function showOverview(host, organizationId, render, status = host) {
+		const request = db.rpc('management_overview', { p_org: organizationId });
+		const result = await Promise.resolve(request).catch(() => null);
+		if (!current() || !host.isConnected) return;
+		if (result?.error || !result?.data) {
+			status.textContent = 'Не удалось загрузить показатели.';
+			status.append(' ', button('Повторить', async () => {
+				status.textContent = 'Загружаем показатели…';
+				await showOverview(host, organizationId, render, status);
+			}));
+			return;
+		}
+		render(result.data);
+	}
+	function overview(organizationId, getItems) {
+		const host = element('div', [element('p', 'Загружаем показатели…', { role: 'status' })], { className: 'management-overview' });
+		panel.append(host);
+		return showOverview(host, organizationId, result => {
+			const items = getItems(result);
+			host.replaceChildren(items ? metrics(items) : element('p', 'Показателей пока нет.', { role: 'status' }));
+		}, host.firstElementChild);
+	}
+	if (firstSection === 'journal') {
+		const rows = check(await db.rpc('audit_platform_settings_read'));
+		if (!current()) return;
+		const names = new Map([...data.organizations, ...data.branches].map(item => [item.id, item.name]));
+		panel.append(rows.length ? element('ol', rows.map(row => element('li', [
+			new Date(row.occurred_at).toLocaleString('ru-RU'), actionLabels[row.action] || row.action,
+			names.get(row.organization_id), names.get(row.branch_id), 'Автор ' + row.actor_id,
+		].filter(Boolean).join(' · ')))) : element('p', 'Записей пока нет.'));
+		return;
+	}
+	if (platform && !firstSection && !org) {
+		const loading = overview(null, ({ platform: stats }) => stats && [
+			['Организации', stats.organization_count], ['Активные организации', stats.active_organization_count],
+			['Филиалы', stats.branch_count], ['Зарегистрированные аккаунты', stats.registered_account_count],
+			['Активные сотрудники', stats.active_employee_count],
+		]);
+		panel.append(nav(base, ['organizations', 'journal'], { ...headings, organizations: 'Открыть каталог организаций' }));
+		await loading;
+		return;
+	}
+	if (activeBranch && !platform && !subsection) panel.append(button('К рабочему филиалу', () => navigatePortal('home')));
 	if (platform && !org) {
 		const name = element('input', null, { required: true, maxLength: 120 });
 		const slug = element('input', null, { pattern: '[a-z][a-z0-9\\-]{0,61}[a-z0-9]', maxLength: 63 });
@@ -107,30 +213,93 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 			const created = check(await db.rpc('create_workspace', {
 				workspace_name: name.value.trim(), workspace_slug: hostSlug, workspace_logo: logo.value.trim(),
 			}));
-			await update();
-			if (current()) navigatePortal(organizationPath({ id: created }));
+			delete create.dataset.unsaved;
+			await update(organizationPath({ id: created }));
 		});
 		panel.append(details('Создать организацию', create));
 	}
 	if (!org) {
-		panel.append(orgs.length ? element('div', orgs.map(item => tile(organizationPath(item), item.name,
-			(data.branches.filter(branch => branch.organization_id === item.id).length) + ' · филиалы · ' +
-			(item.active ? 'Активна' : 'Заблокирована'), item.logo_url)), { className: 'management-tiles' }) :
-			element('p', 'Нет доступных организаций.'));
+		if (!platform && subsection && orgs.length > 1) panel.append(element('p', 'Выберите организацию.'));
+		if (!orgs.length) {
+			panel.append(element('p', 'Нет доступных организаций.'));
+			return;
+		}
+		const summaries = new Map();
+		const directory = element('div', orgs.map(item => {
+			const summary = platform ? element('span', '', { className: 'management-summary' }) :
+				'Филиалов: ' + branchesByOrg.get(item.id).length;
+			if (platform) summaries.set(item.id, summary);
+			return tile(organizationPath(item) + (!platform && subsection ? '/' + subsection : ''),
+				item.name, summary, { active: item.active, logo: item.logo_url });
+		}), { className: 'management-tiles management-directory' });
+		panel.append(directory);
+		if (platform) {
+			const status = element('p', 'Загружаем показатели…', { role: 'status' });
+			panel.append(status);
+			await showOverview(directory, null, stats => {
+				for (const [id, summary] of summaries) {
+					const counts = stats.organizations[id];
+					summary.textContent = counts ? `Филиалов: ${counts.branch_count} · Сотрудников: ${counts.employee_count}` : 'Показателей пока нет';
+				}
+				status.remove();
+			}, status);
+		}
 		return;
 	}
-	const card = element('article', [
-		element('h2', org.name),
-		element('p', org.active ? 'Организация активна' : 'Организация заблокирована'),
-		element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'),
-	], { className: 'management-card' });
-	panel.append(card);
-	card.hidden = !!selectedBranch;
-	if (!selectedBranch && org.slug) {
-		card.append(button('Скопировать ссылку регистрации', () => copyRegistrationLink(org.slug)));
-		if (org.moderator && !scope) card.append(button('Открыть пространство организации', () => {
-			location.hash = workspaceHash(org.slug, 'moderator');
-		}));
+	const breadcrumbs = $('#portalBreadcrumbs');
+	breadcrumbs.querySelector('.management-trail')?.remove();
+	const trail = [routeLink(platform ? base + '/organizations' : base, platform ? 'Организации' : 'Обзор')];
+	if (selectedBranch || subsection) trail.push(routeLink(organizationPath(org), org.name));
+	if (selectedBranch) trail.push(routeLink(organizationPath(org) + '/branches', 'Филиалы'));
+	if (selectedBranch && sectionName) trail.push(routeLink(branchPath(org, selectedBranch), selectedBranch.name));
+	trail.push(element('span', title.textContent, { ariaCurrent: 'page' }));
+	if (firstSection === 'org') breadcrumbs.append(element('span', trail.flatMap((item, index) =>
+		index ? [element('span', '/', { ariaHidden: 'true' }), item] : [item]), { className: 'management-trail' }));
+	if (!selectedBranch && (!subsection || subsection === 'branches' || !platform && ['administrators', 'settings'].includes(subsection))) {
+		if (!subsection) {
+			panel.append(element('p', org.active ? 'Организация активна' : 'Организация заблокирована'),
+				element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'));
+			const loading = overview(org.id, ({ organizations }) => {
+				const stats = organizations[org.id];
+				return stats && [['Филиалы', stats.branch_count], ['Сотрудники организации', stats.employee_count]];
+			});
+			panel.append(nav(organizationPath(org), orgSections, headings));
+			if (org.slug && org.moderator && !scope) panel.append(button('Открыть пространство организации', () => {
+				location.hash = workspaceHash(org.slug, 'moderator');
+			}));
+			await loading;
+			return;
+		}
+		const suffix = subsection === 'administrators' ? '/administrators' : subsection === 'settings' ? '/hours' : '';
+		if (subsection === 'branches') panel.append(details('Добавить филиал',
+			form('Название филиала', element('input', null, { required: true, maxLength: 120 }), 'Добавить', async value => {
+				await manage('create_branch', { org: org.id, value });
+				await update();
+			})));
+		if (!branches.length) {
+			panel.append(element('p', 'Филиалов пока нет.'));
+			return;
+		}
+		const showBranchCounts = !platform && subsection === 'branches';
+		const summaries = new Map();
+		const directory = element('div', branches.map(branch => {
+			const summary = showBranchCounts ? element('span', '', { className: 'management-summary' }) : null;
+			if (summary) summaries.set(branch.id, summary);
+			return tile(branchPath(org, branch) + suffix, branch.name, summary, { active: branch.active, branch: true });
+		}), { className: 'branch-cards management-directory' });
+		panel.append(directory);
+		if (showBranchCounts) {
+			const status = element('p', 'Загружаем показатели…', { role: 'status' });
+			panel.append(status);
+			await showOverview(directory, org.id, stats => {
+				for (const [id, summary] of summaries) {
+					const count = stats.branches[id];
+					summary.textContent = count == null ? 'Показателей пока нет' : 'Активных сотрудников: ' + count;
+				}
+				status.remove();
+			}, status);
+		}
+		return;
 	}
 
 	function members(branch) {
@@ -142,32 +311,84 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 		let query = 0;
 		const load = async (phrase = '') => {
 			const request = ++query;
-			const rows = check(await db.rpc('management_members', {
+			const result = await db.rpc('management_members', {
 				org: org.id, requested_branch: branch?.id ?? null, phrase,
-			}));
+			});
 			if (!current() || !section.isConnected || request !== query) return;
+			if (result.error) {
+				status.textContent = result.error.message || 'Не удалось загрузить назначения.';
+				return;
+			}
+			const rows = result.data;
 			people.replaceChildren(...rows.map(person => element('li', [
-				element('span', [person.name, person.email ? ' · ' + person.email : ''].join('')),
+				element('span', [element('strong', person.name), ...(person.email ? [element('small', person.email)] : [])]),
 				!platform && person.id === tenantUser ? element('span', 'Ваш аккаунт') :
 				button(person.assigned ? 'Отозвать права' : 'Назначить', async () => {
-					if (person.assigned && !confirm('Отозвать полномочия у ' + person.name + '?')) return;
+					if (person.assigned && !await confirmManagement('Отозвать полномочия?',
+						'У сотрудника «' + person.name + '» будут отозваны полномочия в этом разделе.', 'Отозвать права')) return;
 					await manage(action, { org: org.id, branch: branch?.id, user: person.id, value: !person.assigned });
 					await load(phrase);
 				}),
-			])));
+			], { className: 'ds-list-row' })));
 			status.textContent = rows.length ? '' : phrase ? 'Пользователи не найдены.' : 'Назначений пока нет.';
 		};
 		section.append(form('Поиск по имени', search, 'Найти', load), status, people);
-		const disclosure = details(branch ? 'Администраторы филиала' : 'Модераторы организации', section);
-		disclosure.addEventListener('toggle', run(async () => {
-			if (disclosure.open) await load(search.value.trim());
-		}));
-		return disclosure;
+		status.textContent = 'Загружаем назначения…';
+		queueMicrotask(run(() => load()));
+		return section;
 	}
 
 	if (platform && !selectedBranch) {
+		if (subsection === 'settings') {
+			const name = element('input', null, { required: true, maxLength: 120, value: org.name });
+			const logo = element('input', null, { type: 'url', maxLength: 1024, value: org.logo_url || '' });
+			const address = element('input', null, { readOnly: true, value: org.slug || '' });
+			const save = element('button', 'Сохранить изменения');
+			const edit = element('form', [field('Название', name), field('Адрес для ссылок', address),
+				field('Ссылка на логотип', logo), save], { className: 'management-edit' });
+			edit.dataset.confirmLeave = '';
+			edit.onsubmit = run(async event => {
+				event.preventDefault();
+				save.disabled = true;
+				try {
+					check(await db.rpc('update_workspace', { p_org: org.id, workspace_name: name.value.trim(), workspace_logo: logo.value.trim() }));
+					delete edit.dataset.unsaved;
+					await update();
+				} finally { save.disabled = false; }
+			});
+			panel.append(edit, button(org.active ? 'Заблокировать организацию' : 'Разблокировать организацию', async () => {
+				if (org.active && !await confirmManagement('Заблокировать организацию?',
+					'Участники организации «' + org.name + '» потеряют доступ.', 'Заблокировать')) return;
+				await manage('set_org_active', { org: org.id, value: !org.active });
+				await update();
+			}));
+			return;
+		}
+		if (subsection === 'modules') {
+			const rows = check(await db.rpc('management_modules', { org: org.id }));
+			if (!current()) return;
+			panel.append(rows.length ? element('ul', rows.map(row => element('li', [
+				element('span', moduleLabels[row.module] || row.module),
+				button(row.enabled ? 'Отключить' : 'Включить', async () => {
+					await manage('set_module', { org: org.id, value: row.module + '=' + !row.enabled });
+					await update();
+				}),
+			], { className: 'ds-list-row' })), { className: 'management-list' }) :
+				element('p', 'Настраиваемых модулей нет.'));
+			return;
+		}
+		if (subsection === 'subscription') {
+			panel.append(element('p', org.subscription_enabled ? 'Доступ по подписке открыт' : 'Доступ по подписке закрыт'),
+				button(org.subscription_enabled ? 'Закрыть доступ по подписке' : 'Открыть доступ по подписке', async () => {
+					if (org.subscription_enabled && !await confirmManagement('Закрыть доступ по подписке?',
+						'Изменение применяется к организации «' + org.name + '».', 'Закрыть доступ')) return;
+					await manage('set_subscription', { org: org.id, value: !org.subscription_enabled });
+					await update();
+				}));
+			return;
+		}
 		const moderatorLink = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для модератора' });
-		card.append(details('Пригласить модератора',
+		panel.append(members(), details('Пригласить модератора',
 			form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
 				const token = check(await db.rpc('issue_moderator_invite', { org: org.id, address }));
 				const url = new URL(location.pathname, location.origin);
@@ -176,43 +397,25 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 				moderatorLink.hidden = false;
 				moderatorLink.select();
 			}), moderatorLink));
-		const toggleOrg = button(org.active ? 'Заблокировать организацию' : 'Разблокировать организацию', async () => {
-			if (org.active && !confirm('Заблокировать доступ к организации «' + org.name + '»?')) return;
-			await manage('set_org_active', { org: org.id, value: !org.active });
-			await update();
-		});
-		const toggleSubscription = button(org.subscription_enabled ? 'Закрыть доступ по подписке' : 'Открыть доступ по подписке', async () => {
-			if (org.subscription_enabled && !confirm('Закрыть доступ по подписке для «' + org.name + '»?')) return;
-			await manage('set_subscription', { org: org.id, value: !org.subscription_enabled });
-			await update();
-		});
-		const modules = details('Доступность модулей');
-		modules.addEventListener('toggle', run(async () => {
-			if (!modules.open) return;
-			const rows = check(await db.rpc('management_modules', { org: org.id }));
-			if (!current() || !modules.isConnected || !modules.open) return;
-			modules.replaceChildren(modules.firstElementChild, ...rows.map(row => button(
-				moduleLabels[row.module] + ' · ' + (row.enabled ? 'отключить' : 'включить'),
-				async () => {
-					await manage('set_module', { org: org.id, value: row.module + '=' + !row.enabled });
-					await update();
-				},
-			)));
-		}));
-		card.append(element('div', [toggleOrg, toggleSubscription], { className: 'row' }), members(), modules);
+		return;
 	}
 
-	card.append(element('h2', 'Филиалы'), details('Добавить филиал',
-		form('Название филиала', element('input', null, { required: true, maxLength: 120 }), 'Добавить', async value => {
-			await manage('create_branch', { org: org.id, value });
-			await update();
-		})));
-	const branches = data.branches.filter(branch => branch.organization_id === org.id);
-	const cards = element('div', null, { className: 'branch-cards' });
-	if (!selectedBranch) {
-		cards.append(...branches.map(branch => tile(branchPath(org, branch), branch.name, branch.active ? 'Активен' : 'Доступ закрыт')));
+	const branch = selectedBranch;
+	if (!branch.active && ['invite', 'registration'].includes(sectionName)) {
+		panel.append(element('p', 'Раздел недоступен для неактивного филиала.'));
+		return;
 	}
-	for (const branch of selectedBranch ? [selectedBranch] : []) {
+	if (!sectionName) {
+		panel.append(element('p', branch.active ? 'Активен' : 'Доступ закрыт'),
+			nav(branchPath(org, branch), ['hours', 'administrators', ...(branch.active ? ['invite', 'registration'] : [])], branchSections));
+		if (platform) panel.append(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
+		return;
+	}
+	if (sectionName === 'administrators') {
+		panel.append(members(branch));
+		return;
+	}
+	if (sectionName === 'invite') {
 		const link = element('input', null, { readOnly: true, hidden: true, ariaLabel: 'Ссылка для приглашённого администратора' });
 		const invite = details('Пригласить администратора',
 			form('Email приглашённого', element('input', null, { type: 'email', required: true }), 'Создать ссылку', async address => {
@@ -223,83 +426,55 @@ window.renderManagement = async function (panel, data, current, scope = null) {
 				link.hidden = false;
 				link.select();
 			}), link);
-		const administrators = members(branch);
-		const branchCard = element('article', [
-			tile(organizationPath(org), org.name, 'К списку филиалов'),
-			element('h2', branch.name), element('p', branch.active ? 'Активен' : 'Доступ закрыт'),
-			administrators,
-		], { className: 'management-card' });
-		if (branch.active) branchCard.append(invite, element('p', 'При закрытой регистрации новые сотрудники не смогут подать заявку в этот филиал. Действующие сотрудники сохраняют доступ.'), button(
+		panel.append(invite);
+		return;
+	}
+	if (sectionName === 'registration') {
+		panel.append(element('p', 'При закрытой регистрации новые сотрудники не смогут подать заявку в этот филиал. Действующие сотрудники сохраняют доступ.'), button(
 			branch.registration_open ? 'Закрыть регистрацию сотрудников' : 'Открыть регистрацию сотрудников', async () => {
 				check(await db.rpc('set_workspace_registration', { bid: branch.id, enabled: !branch.registration_open }));
 				await update();
 			},
 		));
-		if (platform) branchCard.append(button('Открыть в режиме поддержки', () => switchBranch(tenantUser, branch.id)));
-		const venue = details('Часы работы и дни повышенной нагрузки');
-		venue.ontoggle = run(async () => {
-			if (!venue.open || venue.querySelector('form')) return;
-			const settings = check(await db.rpc('venue_schedule_settings', { p_branch: branch.id })) ?? {};
-			if (!current() || !venue.isConnected || !venue.open) return;
-			const opening = element('input', null, { type: 'time', required: true, value: settings.opening ?? '' });
-			const closing = element('input', null, { type: 'time', required: true, value: settings.closing ?? '' });
-			const cutoff = element('input', null, { type: 'time', required: true, value: settings.cutoff ?? '' });
-			const timezone = element('input', null, { required: true, value: settings.timezone ?? 'Asia/Bishkek' });
-			const choices = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day, index) => [
-				day, element('input', null, { type: 'checkbox', checked: (settings.peak_weekdays ?? [6, 7]).includes(index+1) }),
-			]);
-			const peak = element('fieldset', [element('legend', 'Дни повышенной нагрузки'),
-				...choices.map(([day, input]) => field(day, input))], { className: 'weekday-switches' });
-			const save = element('button', 'Сохранить часы и дни');
-			const message = element('p', '', { role: 'status' });
-			const editor = element('form', [field('Открытие', opening), field('Закрытие', closing),
-				field('Задачи доступны до', cutoff), field('Часовой пояс', timezone), peak, save, message], { className: 'venue-hours-form' });
-			editor.dataset.confirmLeave = '';
-			editor.onsubmit = run(async event => {
-				event.preventDefault();
-				save.disabled = true;
-				try {
-					settings.revision = check(await db.rpc('save_venue_schedule_settings', {
-						p_branch: branch.id, p_expected: settings.revision ?? null,
-						p_value: { opening: opening.value, closing: closing.value, cutoff: cutoff.value,
-							timezone: timezone.value, peak_weekdays: choices.flatMap(([, input], index) => input.checked ? [index+1] : []) },
-					}));
-					delete editor.dataset.unsaved;
-					message.textContent = 'Настройки сохранены для новых графиков.';
-				} finally { save.disabled = false; }
-			});
-			venue.append(editor);
-		});
-		branchCard.append(venue);
-		const sections = [
-			['hours', 'Часы работы', venue],
-			['administrators', 'Администраторы', administrators],
-			...(branch.active ? [['invite', 'Приглашения', invite]] : []),
-		];
-		const branchNavigation = element('nav', sections.map(([path, label]) =>
-			tile(branchPath(org, branch) + '/' + path, label, '')), { className: 'management-tiles' });
-		branchNavigation.setAttribute('aria-label', 'Разделы филиала');
-		branchCard.insertBefore(branchNavigation, administrators);
-		for (const [path, , details] of sections) {
-			details.hidden = Boolean(sectionName && sectionName !== path);
-			if (sectionName === path) details.open = true;
-		}
-		cards.append(branchCard);
+		if (org.slug) panel.append(button('Скопировать ссылку регистрации', () => copyRegistrationLink(org.slug)));
+		return;
 	}
-	(selectedBranch ? panel : card).append(branches.length ? cards : element('p', 'Филиалов пока нет.'));
-	if (platform && !selectedBranch) {
-		const journal = details('Журнал административных вмешательств');
-		journal.addEventListener('toggle', run(async () => {
-			if (!journal.open) return;
-			const rows = check(await db.rpc('audit_platform_settings_read'));
-			if (!current() || !journal.isConnected || !journal.open) return;
-			const names = new Map([...data.organizations, ...data.branches].map(item => [item.id, item.name]));
-			journal.replaceChildren(journal.firstElementChild, element('ol', rows.map(row => element('li',
-				[new Date(row.occurred_at).toLocaleString('ru-RU'), actionLabels[row.action] || row.action,
-					names.get(row.organization_id), names.get(row.branch_id), 'Автор ' + row.actor_id]
-					.filter(Boolean).join(' · ')))));
-		}));
-		panel.append(journal);
+	const venue = element('section', [element('p', 'Загружаем часы работы…', { role: 'status' })]);
+	panel.append(venue);
+	const result = await db.rpc('venue_schedule_settings', { p_branch: branch.id });
+	if (!current() || !venue.isConnected) return;
+	if (result.error) {
+		venue.firstElementChild.textContent = 'Не удалось загрузить часы работы. Откройте раздел повторно.';
+		return;
 	}
+	const settings = result.data ?? {};
+	const opening = element('input', null, { type: 'time', required: true, value: settings.opening ?? '' });
+	const closing = element('input', null, { type: 'time', required: true, value: settings.closing ?? '' });
+	const cutoff = element('input', null, { type: 'time', required: true, value: settings.cutoff ?? '' });
+	const timezone = element('input', null, { required: true, value: settings.timezone ?? 'Asia/Bishkek' });
+	const choices = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day, index) => [
+		day, element('input', null, { type: 'checkbox', checked: (settings.peak_weekdays ?? [6, 7]).includes(index+1) }),
+	]);
+	const peak = element('fieldset', [element('legend', 'Дни повышенной нагрузки'),
+		...choices.map(([day, input]) => field(day, input))], { className: 'weekday-switches' });
+	const save = element('button', 'Сохранить часы и дни');
+	const message = element('p', '', { role: 'status' });
+	const editor = element('form', [field('Открытие', opening), field('Закрытие', closing),
+		field('Задачи доступны до', cutoff), field('Часовой пояс', timezone), peak, save, message], { className: 'venue-hours-form' });
+	editor.dataset.confirmLeave = '';
+	editor.onsubmit = run(async event => {
+		event.preventDefault();
+		save.disabled = true;
+		try {
+			settings.revision = check(await db.rpc('save_venue_schedule_settings', {
+				p_branch: branch.id, p_expected: settings.revision ?? null,
+				p_value: { opening: opening.value, closing: closing.value, cutoff: cutoff.value,
+					timezone: timezone.value, peak_weekdays: choices.flatMap(([, input], index) => input.checked ? [index+1] : []) },
+			}));
+			delete editor.dataset.unsaved;
+			message.textContent = 'Настройки сохранены для новых графиков.';
+		} finally { save.disabled = false; }
+	});
+	venue.replaceChildren(editor);
 };
 })();

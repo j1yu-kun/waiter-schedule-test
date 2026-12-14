@@ -553,7 +553,7 @@
 	const person = id => id ? profiles.find(profile => profile.id === id)?.name || 'Сотрудник' : 'Не назначено';
 	const shiftName = (code, snapshot) => captions[code] ||
 		snapshot?.shifts?.find(shift => shift.id === code.slice(5))?.name ||
-		configuration.shifts.find(shift => shift.id === code.slice(5))?.name || 'Смена';
+		configuration?.shifts?.find(shift => shift.id === code.slice(5))?.name || 'Смена';
 	const option = (value, label, selected) =>
 		'<option value="' + esc(value) + '"' + (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>';
 	const action = label => '<button type="submit">' + esc(label) + '</button>';
@@ -734,12 +734,14 @@
 		const shifts = version.service_snapshot?.shifts?.filter(shift => shift.active) ?? [
 			{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' },
 		];
-		const minimum = configuration.task_policy?.minimum ?? (isB4Branch() ? 1 : 0);
+		// A published day can predate branch configuration. Its tasks stay usable,
+		// but only an available policy can provide a configured minimum.
+		const minimum = configuration ? configuration.task_policy?.minimum ?? (isB4Branch() ? 1 : 0) : null;
 		const load = new Map(roster.map(entry => [entry.user_id, 0]));
 		for (const row of rows) {
 			if (load.has(row.user_id) && !assignments.get(String(row.id))?.issue) load.set(row.user_id, load.get(row.user_id) + 1);
 		}
-		const belowMinimum = [...load].filter(([, count]) => count < minimum);
+		const belowMinimum = minimum === null ? [] : [...load].filter(([, count]) => count < minimum);
 		const deficit = belowMinimum.length ? '<p>Минимум задач (' + minimum + ') не достигнут: ' +
 			belowMinimum.map(([id, count]) => esc(person(id) + ' ' + count + '/' + minimum)).join(', ') +
 			'. Проверьте число задач, условия шаблонов и закреплённые назначения.</p>' : '';
@@ -833,7 +835,18 @@
 			else await showDay(token);
 		} catch (error) {
 			if (token !== request || currentEpoch !== sessionEpoch) return;
-			status.textContent = error.message || 'Не удалось загрузить раздел.';
+			host.hidden = false;
+			const body = content.querySelector('[data-task-day-body]');
+			const target = body || content;
+			const message = document.createElement('p');
+			message.setAttribute('role', 'alert');
+			message.textContent = error.message || 'Не удалось загрузить раздел.';
+			const retry = document.createElement('button');
+			retry.type = 'button';
+			retry.className = 'secondary';
+			retry.textContent = 'Повторить загрузку';
+			retry.onclick = () => refreshConfigured();
+			target.replaceChildren(message, retry);
 		}
 	}
 	buttons.forEach(button => {

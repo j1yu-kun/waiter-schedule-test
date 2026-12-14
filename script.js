@@ -179,8 +179,8 @@ function issues(rows) {
 			for (const need of branchScheduling.requirements(operations, day, target, rules?.[day])) {
 				const count = counts[need.id];
 				if (count !== need.target) warnings.push(
-					`${label(day)}, ${need.name}: ${count} из ${need.target}` +
-					(count < need.minimum ? ` (минимум ${need.minimum})` : ''));
+					`${label(day)}, ${need.name}: ${count}, цель ${need.target} (${count > need.target ? '+' : ''}${count - need.target})` +
+					(count < need.minimum ? ` · до минимума не хватает ${need.minimum - count}` : ''));
 			}
 		}
 		for (const row of rows) {
@@ -201,11 +201,11 @@ function issues(rows) {
 	for (let d of dates) {
 		let c = coverage(rows, d),
 			t = target(d);
-		if (c.u < t.u || c.v < t.v)
-			problems.push(
-				`${label(d)}: до цели не хватает утром ${Math.max(0, t.u - c.u)}, вечером ${Math.max(0, t.v - c.v)}` +
-				(c.u < t.minU || c.v < t.minV ? ' (ниже минимальной численности)' : ''),
-			);
+		for (const [name, count, minimum, goal] of [['Утро', c.u, t.minU, t.u], ['Вечер', c.v, t.minV, t.v]]) {
+			if (goal == null || count === goal) continue;
+			problems.push(`${label(d)}, ${name}: ${count}, цель ${goal} (${count > goal ? '+' : ''}${count - goal})` +
+				(count < minimum ? ` · до минимума не хватает ${minimum - count}` : ''));
+		}
 	}
 	for (let x of rows) {
 		let n = profiles.find((p) => p.id === x.user_id)?.name || 'Сотрудник';
@@ -313,26 +313,41 @@ function renderAvailability() {
 /* Общий рендер таблицы для опубликованного графика и редактируемого черновика. */
 function table(rows, editable = false, staffing = null, operations = null) {
 	const shiftNames = new Map((operations?.shifts ?? branchScheduling.legacy).map(shift => [shift.id, shift]));
-	rows = rows.filter((x) => profiles.some((p) => p.id === x.user_id && p.role === 'staff'));
+	const department = period()?.department_id;
+	const scheduledPeople = new Set(rows.map(row => row.user_id));
+	const people = profiles.filter(person => (person.role === 'staff' || !editable && scheduledPeople.has(person.id)) &&
+		(!department || !person.departmentId || person.departmentId === department));
+	const allowed = new Set(people.map(person => person.id));
+	rows = rows.filter(row => allowed.has(row.user_id));
+	const assignedByPerson = new Map();
+	for (const row of rows) {
+		if (!assignedByPerson.has(row.user_id)) assignedByPerson.set(row.user_id, new Map());
+		assignedByPerson.get(row.user_id).set(row.day, row);
+	}
+	const today = workingCalendarDay ?? bishkekToday();
+	const showStaffing = me.role === 'admin';
+	const coverageByDay = new Map(showStaffing ? dates.map(day => [day,
+		operations ? branchScheduling.counts(rows, day, operations) : coverage(rows, day)]) : []);
 	if (!dates.length) return renderTemplate('tpl-table-p');
 	return renderTemplate('tpl-table-table', {
 		dates: dates
 			.map((d) =>
 				renderTemplate('tpl-table-th', {
 					dateLabel: label(d),
+					today: d === today ? ' class="schedule-today" aria-current="date"' : '',
 				}),
 			)
 			.join(''),
-		employees: profiles
-			.filter((p) => p.role === 'staff')
-			.map((p) =>
-				renderTemplate('tpl-table-tr', {
+		employees: people.map((p) => {
+				const assignments = assignedByPerson.get(p.id);
+				return renderTemplate('tpl-table-tr', {
 					name: esc(p.name),
 					days: dates
 						.map((d) => {
-							let x = rows.find((a) => a.user_id === p.id && a.day === d),
+							let x = assignments?.get(d),
 								s = x?.shift || '';
 							return renderTemplate('tpl-table-td', {
+								today: d === today ? ' class="schedule-today"' : '',
 								cell: editable
 									? renderTemplate('tpl-table-button', {
 											userId: p.id,
@@ -356,19 +371,17 @@ function table(rows, editable = false, staffing = null, operations = null) {
 							});
 						})
 						.join(''),
-					shiftCount: rows.filter((a) => a.user_id === p.id).length,
-					fullDayCount: rows.filter((a) => a.user_id === p.id &&
-						(operations ? shiftNames.get(a.shift)?.intervals.length > 1 : a.shift === 'у/в'))
-						.length,
-				}),
-			)
+					shiftCount: assignments?.size ?? 0,
+					fullDayCount: [...(assignments?.values() ?? [])].filter(a =>
+						operations ? shiftNames.get(a.shift)?.intervals.length > 1 : a.shift === 'у/в').length,
+				});
+			})
 			.join(''),
 		multiHeader: operations ? 'Несколько интервалов' : 'У/В',
-		totals: (operations?.intervals ?? [
+		totals: !showStaffing ? '' : (operations?.intervals ?? [
 			{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' },
 		]).map(interval => '<tr><th>' + esc(interval.name) + '</th>' + dates.map(day => {
-			const actual = operations ? branchScheduling.counts(rows, day, operations)[interval.id] :
-				coverage(rows, day)[interval.id === 'morning' ? 'u' : 'v'];
+			const actual = coverageByDay.get(day)[operations ? interval.id : interval.id === 'morning' ? 'u' : 'v'];
 			const required = operations ? branchScheduling.requirements(operations, day, date => target(date, staffing))
 				.find(item => item.id === interval.id)?.target : target(day, staffing)[interval.id === 'morning' ? 'u' : 'v'];
 			return renderTemplate('tpl-table-td-2', { actual, required: required ?? '—' });
@@ -462,7 +475,7 @@ async function refresh(options) {
 	const [directory, periodRows, departmentRows, rosterRows] = await Promise.all([
 		db.rpc('branch_directory'),
 		db.from('periods').select('*').order('start_date', { ascending: false }),
-		me?.role === 'admin' ? db.from('departments').select('id,name').order('name') : null,
+		me?.role === 'admin' || portalModule('schedule') ? db.from('departments').select('id,name').order('name') : null,
 		me?.role === 'admin' ? db.rpc('manager_department_roster') : null,
 	]);
 	if (epoch !== sessionEpoch) return;
@@ -483,13 +496,17 @@ async function refresh(options) {
 		}));
 	}
 	periods = check(periodRows);
+	publishedPeriods = null;
 	const departmentFilter = $('#activeDepartmentFilter');
 	const previousFilter = departmentFilter.value;
 	departmentFilter.replaceChildren(...branchDepartments.map(d => new Option(d.name, d.id)));
 	if (branchDepartments.some(d => d.id === previousFilter)) departmentFilter.value = previousFilter;
-	$('#activeDepartmentField').hidden = branchDepartments.length <= 1;
-	const visiblePeriods = branchDepartments.length <= 1 ? periods :
-		periods.filter(item => item.department_id === departmentFilter.value);
+	$('#activeDepartmentField').hidden = me?.role !== 'admin' || branchDepartments.length <= 1;
+	const adminFilter = $('#adminDepartmentFilter');
+	adminFilter.replaceChildren(...[...departmentFilter.options].map(option => option.cloneNode(true)));
+	adminFilter.value = departmentFilter.value;
+	$('#adminDepartmentField').hidden = branchDepartments.length <= 1;
+	const visiblePeriods = periodsInWorkspace();
 	let current = options?.initial ? '' : $('#periodSelect').value;
 	if (!current && me) {
 		try { current = localStorage.getItem(periodPreferenceKey()) || ''; } catch {}
@@ -523,13 +540,152 @@ let draftBaseVersion = null;
 let editorPeriod = null;
 let editorRequest = 0;
 let homeDailyStale = true;
+let homeDailyRefreshedAt = 0;
+let publishedPeriods = null;
+let publishedPeriodRequest = 0;
+let workingCalendarDay;
+let workingOperatingDay;
+
+function periodsInWorkspace() {
+	return branchDepartments.length <= 1 || me?.role !== 'admin' ? periods :
+		periods.filter(item => item.department_id === $('#activeDepartmentFilter').value);
+}
+
+function readPublishedPeriods() {
+	if (publishedPeriods) return publishedPeriods;
+	const epoch = sessionEpoch;
+	const ids = new Set(periodsInWorkspace().map(item => item.id));
+	const result = ids.size ? readPages((from, to) => db.from('schedule_versions').select('id,period_id')
+		.order('id', { ascending: false }).range(from, to), () => epoch === sessionEpoch) : Promise.resolve([]);
+	publishedPeriods = result.then(rows => new Set(rows.filter(row => ids.has(row.period_id)).map(row => row.period_id)));
+	const cached = publishedPeriods;
+	void cached.catch(() => { if (cached === publishedPeriods) publishedPeriods = null; });
+	return cached;
+}
+
+async function preparePublishedSchedule(current) {
+	const request = ++publishedPeriodRequest;
+	const picker = $('#publishedPeriodSelect');
+	const status = $('#publishedPeriodState');
+	const retry = $('#retryPublishedPeriods');
+	const active = () => request === publishedPeriodRequest && current();
+	picker.disabled = true;
+	status.hidden = false;
+	status.textContent = 'Загружаем опубликованные периоды…';
+	retry.hidden = true;
+	try {
+		const [published, dayContext] = await Promise.all([readPublishedPeriods(), workingCalendarDay ? null :
+			dailyScheduleReader().workday().catch(() => null)]);
+		if (!active()) return;
+		if (dayContext?.calendar) workingCalendarDay = dayContext.calendar;
+		const available = periodsInWorkspace().filter(item => published.has(item.id));
+		const [, , , , requestedPeriod] = portalRoute().split('/');
+		const selected = available.find(item => String(item.id) === requestedPeriod) ??
+			available.find(item => item.id === period()?.id) ?? available[0];
+		picker.replaceChildren(...available.map(item => new Option(item.name + ' · ' + label(item.start_date) + ' – ' + label(item.end_date), item.id)));
+		if (!selected) {
+			status.textContent = 'Опубликованных периодов пока нет.';
+			return;
+		}
+		picker.value = selected.id;
+		if (selected.id !== period()?.id) {
+			$('#periodSelect').value = selected.id;
+			rememberPeriod();
+			await loadPeriod({ daily: false });
+		} else if (!periodLoading) renderSchedule();
+		if (!active()) return;
+		picker.disabled = false;
+		status.hidden = true;
+	} catch {
+		if (!active()) return;
+		status.textContent = 'Не удалось загрузить опубликованные периоды.';
+		retry.hidden = false;
+		retry.onclick = () => void preparePublishedSchedule(current);
+	}
+}
+
+async function renderPeriodDirectory() {
+	const context = sessionEpoch;
+	const body = $('#periodDirectoryContent');
+	const links = document.createElement('ul');
+	links.className = 'period-directory';
+	const selected = period()?.id;
+	const visible = periodsInWorkspace();
+	for (const p of visible) {
+		const row = document.createElement('li');
+		const title = document.createElement('button');
+		title.type = 'button';
+		title.textContent = p.name;
+		title.className = 'secondary';
+		title.setAttribute('aria-pressed', String(p.id === selected));
+		title.onclick = () => choosePeriod(String(p.id));
+		const subtitle = document.createElement('p');
+		subtitle.textContent = label(p.start_date) + ' – ' + label(p.end_date);
+		const status = document.createElement('span');
+		status.dataset.period = p.id;
+		row.append(title, subtitle, status);
+		if (p.requests_open) row.append(' · Сбор пожеланий открыт');
+		links.append(row);
+	}
+	body.replaceChildren(portalLink('admin/schedule/periods/create', 'Создать период'));
+	if (visible.length) body.append(links);
+	else body.append(' Периодов пока нет.');
+	if (selected) body.append(portalLink('admin/schedule/periods/settings', 'Настройки выбранного периода'));
+	try {
+		const published = await readPublishedPeriods();
+		if (context !== sessionEpoch || !links.isConnected) return;
+		for (const badge of links.querySelectorAll('[data-period]')) {
+			badge.textContent = published.has(Number(badge.dataset.period)) ? 'Опубликован' : 'Без публикации';
+		}
+	} catch {
+		if (context === sessionEpoch && links.isConnected) body.append(' Не удалось загрузить статусы публикаций.');
+	}
+}
+
+async function renderManagerPreferences(current = () => schedulePage() === 'requests') {
+	const host = $('#managerPreferences');
+	const selected = period();
+	host.textContent = selected ? 'Загружаем пожелания…' : 'Выберите период.';
+	if (!selected) return;
+	const result = await db.from('availability').select('user_id,day,choice').eq('period_id', selected.id);
+	if (!current() || period()?.id !== selected.id) return;
+	if (result.error) {
+		host.textContent = 'Не удалось загрузить пожелания.';
+		return;
+	}
+	const rows = new Map();
+	for (const item of result.data) {
+		if (!rows.has(item.user_id)) rows.set(item.user_id, []);
+		rows.get(item.user_id).push(item);
+	}
+	const employees = profiles.filter(person => person.role === 'staff' &&
+		(!selected.department_id || person.departmentId === selected.department_id));
+	const allDays = days(selected);
+	const names = { morning: 'Утро', evening: 'Вечер', both: 'Полный день', day: 'День', off: 'Выходной' };
+	host.replaceChildren(...employees.map(person => {
+		const answers = rows.get(person.id) ?? [];
+		const group = document.createElement('details');
+		const summary = document.createElement('summary');
+		summary.textContent = person.name + ' · ' + (answers.length >= allDays.length ? 'Отправлено' : 'Ожидается');
+		const entries = document.createElement('ul');
+		for (const answer of answers.sort((a, b) => a.day.localeCompare(b.day))) {
+			const item = document.createElement('li');
+			item.textContent = label(answer.day) + ' · ' + (names[answer.choice] ?? answer.choice);
+			entries.append(item);
+		}
+		group.append(summary, answers.length ? entries : 'Пожеланий нет.');
+		return group;
+	}));
+	if (!employees.length) host.textContent = 'Сотрудников в подразделении пока нет.';
+}
 
 async function refreshHomeDaily() {
 	const epoch = sessionEpoch;
 	const daily = dailyScheduleReader();
 	homeDailyStale = false;
 	try {
-		await Promise.all([renderToday({ daily }), portalModule('tasks') && loadTasks({ daily })]);
+		await Promise.all([renderToday({ daily }), portalModule('tasks') && loadTasks({ daily }), renderWorkActions(daily)]);
+		if (epoch === sessionEpoch) homeDailyRefreshedAt = Date.now();
 	} catch (error) {
 		if (epoch === sessionEpoch) homeDailyStale = true;
 		throw error;
@@ -668,7 +824,7 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 			archiveRows = rows;
 
 			const localVersions = versions.filter((v) => v.period_id === p.id);
-			$('#versionLabel').hidden = me.role !== 'admin' || !localVersions.length;
+			$('#versionLabel').hidden = me.role !== 'admin' || !localVersions.length || schedulePage() !== 'history';
 			$('#versionSelect').innerHTML = localVersions.map((v, index) =>
 				renderTemplate('tpl-load-period-option', {
 					versionId: v.id, prefix: index ? '' : 'Актуальная — ',
@@ -695,11 +851,14 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 			renderSchedule();
 			readingSchedule = false;
 			renderRequestState();
-			if (!preserveEditor && visibleAdminView('schedule')) await ensureScheduleEditor();
+			if (!preserveEditor && visibleAdminView('schedule') && schedulePage() === 'draft') await ensureScheduleEditor();
 		}
 		if (daily && current()) {
 			await refreshHomeDaily();
 		}
+		if (current() && visibleAdminView('schedule') && schedulePage() === 'periods') renderPeriodDirectory();
+		if (current() && visibleAdminView('schedule') && schedulePage() === 'requests') await renderManagerPreferences(current);
+		if (current() && visibleAdminView('schedule') && schedulePage() === 'settings') await loadPeriodExceptions();
 	} catch (error) {
 		if (current() && readingSchedule) {
 			showPersonalScheduleState('Не удалось загрузить смены. Проверьте соединение и попробуйте ещё раз.', true);
@@ -741,6 +900,7 @@ $('#toggleRequests').onclick = run(async () => {
 			.eq('id', p.id),
 	);
 	p.requests_open = !p.requests_open;
+	homeDailyStale = true;
 	renderRequestState();
 	renderAvailability();
 	notice(p.requests_open ? 'Сбор заявок на смены открыт.' : 'Сбор заявок на смены закрыт.');
@@ -753,17 +913,26 @@ function showPersonalScheduleState(message, retry = false) {
 	status.textContent = message;
 	status.hidden = !message;
 	$('#mySchedule').hidden = !!message;
-	$('#myScheduleLegend').hidden = !!message;
+	$('#myScheduleLegend').hidden = true;
+	$('#myScheduleTotals').hidden = true;
 	$('#retryMySchedule').hidden = !retry;
 }
 $('#retryMySchedule').onclick = run(() => loadPeriod());
+
+function scheduleShift(version, code) {
+	const configured = version?.service_snapshot?.shifts;
+	const shift = (configured ?? branchScheduling.legacy).find(item => item.id === code);
+	return { name: shift ? branchScheduling.shiftLabel(shift) : code || 'Выходной',
+		label: shift?.label || code || '—', color: branchScheduling.colorStyle(shift?.color),
+		configured: Boolean(configured) };
+}
 /* Отображение выбранной публикации и личного календаря сотрудника. */
 function renderSchedule() {
 	let id = Number($('#versionSelect').value);
 	let latest = versions.find((v) => v.period_id === period()?.id);
 	// Админ может просматривать версии, официант видит только актуальную.
 let chosen =
-	me.role === 'admin'
+	me.role === 'admin' && schedulePage() === 'history'
 		? versions.find((v) => v.id === id && v.period_id === period()?.id) || latest
 		: latest;
 	let rows = chosen ? archiveRows.filter((x) => x.version_id === chosen.id) : [];
@@ -780,33 +949,56 @@ let chosen =
 				.filter((x) => x.version_id === latest.id && x.user_id === me.id)
 				.sort((a, b) => a.day.localeCompare(b.day))
 		: [];
+	const [, , , activeDay] = portalRoute().split('/');
+	const details = $('#shiftDetails');
+	details.hidden = !activeDay || !portalRoute().startsWith('home/schedule/personal/');
+	if (!details.hidden) {
+		const own = mine.find(row => row.day === activeDay);
+		const heading = document.createElement('h2');
+		heading.textContent = own ? label(own.day) : 'Смена недоступна';
+		const entry = document.createElement('p');
+		entry.textContent = own ? scheduleShift(latest, own.shift).name : 'Откройте свою смену из опубликованного графика.';
+		details.replaceChildren(heading, entry, portalLink('home/schedule/personal', 'Мой график'));
+	}
 	if (!mine.length) {
 		showPersonalScheduleState(latest?.venue_closed ? 'Заведение закрыто на весь выбранный период.' : latest ? 'У вас нет назначенных смен на выбранный период' :
 			'График на выбранный период ещё не опубликован');
+		if (latest) {
+			$('#myScheduleTotals').textContent = 'Рабочих дней: 0 · Выходных: ' + dates.length;
+			$('#myScheduleTotals').hidden = false;
+		}
 		return;
 	}
 	showPersonalScheduleState('');
+	const mineByDay = new Map(mine.map(row => [row.day, row]));
+	const today = workingCalendarDay ?? bishkekToday();
+	const next = mine.find(row => row.day > today);
+	$('#myScheduleTotals').textContent = 'Рабочих дней: ' + mineByDay.size + ' · Выходных: ' + (dates.length - mineByDay.size);
+	$('#myScheduleTotals').hidden = false;
+	$('#myScheduleLegend').hidden = Boolean(latest.service_snapshot?.shifts);
 	$('#mySchedule').innerHTML = renderTemplate('tpl-render-schedule-div-2', {
 				days: dates
 					.map((d) => {
-						let x = mine.find((r) => r.day === d);
-						const shift = latest.service_snapshot?.shifts.find(item => item.id === x?.shift);
-						let today = bishkekToday();
+						const x = mineByDay.get(d);
+						const shift = scheduleShift(latest, x?.shift);
 						let isPast = d < today;
-						let isToday = !!x && d === today;
-						let next = mine.find((r) => r.day > today);
+						let isToday = d === today;
 						let isNext = !!x && next?.day === d;
 						let marker = isToday ? 'Сегодня' : isNext ? 'Ближайшая' : '';
 						return renderTemplate('tpl-render-schedule-div', {
+							tileTag: x ? 'button' : 'div',
+							action: x ? 'Открыть смену ' : '',
+							buttonAttributes: x ? 'type="button" data-shift-day="' + d + '"' : '',
 							hasShift: x ? 'has-shift' : '',
 							isPast: isPast ? 'is-past' : '',
 							isToday: isToday ? 'is-today' : '',
 							isNext: isNext ? 'is-next' : '',
 							dateLabel: esc(label(d)),
-							shiftName: x ? esc(shift ? branchScheduling.shiftLabel(shift) : x.shift) : 'выходной',
+							shiftName: esc(shift.name),
 							markerLabel: marker ? ', ' + marker : '',
 							date: esc(label(d)),
-							shift: x ? esc(shift?.label || x.shift.toUpperCase()) : '—',
+							shift: esc(shift.label.toUpperCase()),
+							shiftStyle: shift.configured ? shift.color : '',
 							marker: marker
 								? renderTemplate('tpl-render-schedule-span', {
 										marker: marker,
@@ -817,6 +1009,10 @@ let chosen =
 					.join(''),
 			});
 }
+$('#mySchedule').onclick = event => {
+	const button = event.target.closest('[data-shift-day]');
+	if (button && period()) navigatePortal('home/schedule/personal/' + button.dataset.shiftDay + '/' + period().id);
+};
 $('#versionSelect').onchange = renderSchedule;
 $('#editPublished').onclick = () => {
 	if (!period()) return;
@@ -980,6 +1176,7 @@ async function flushPortalSync() {
 	let failed = false;
 	try {
 		const schedule = topics.has('catalog') || topics.has('schedule');
+		if (schedule) publishedPeriods = null;
 		if (topics.has('catalog')) await refresh({ preserveEditor: true, daily: false });
 		else if (schedule) await loadPeriod({ preserveEditor: true, daily: false });
 		if (epoch !== sessionEpoch) return;
@@ -992,6 +1189,7 @@ async function flushPortalSync() {
 		} else {
 			if (tasks) jobs.push(loadTasks({ preserveEditor: true, daily }));
 			if (zones) jobs.push(renderToday({ propagate: true, daily }));
+			if (schedule) jobs.push(renderWorkActions(daily));
 		}
 		await Promise.all(jobs);
 		if (epoch !== sessionEpoch) return;
@@ -1103,6 +1301,15 @@ async function reconcileSession() {
 				pendingTopics.add('tasks');
 				pendingTopics.add('zones');
 			}
+			if (me?.role === 'admin' && !pendingTopics.size && portalModule('schedule') && !$('#app').hidden &&
+				!$('#dashboard').hidden && $('#dashboard').dataset.screen === 'home') {
+				const context = await dailyScheduleReader().workday().catch(() => null);
+				if (epoch === sessionEpoch && context &&
+					(context.day !== workingOperatingDay || context.calendar !== workingCalendarDay)) {
+					pendingTopics.add('tasks');
+					pendingTopics.add('zones');
+				}
+			}
 		}
 		queuePortalSync();
 	} catch {
@@ -1185,13 +1392,16 @@ async function enter(profile) {
 	$('#account').title = me.name;
 	$('#adminTab').hidden = me.role !== 'admin';
 	$('#myShiftsCard').hidden = me.role !== 'staff';
+	const team = $('.today-card');
+	if (me.role === 'staff') team.before($('#tasksCard'));
+	else team.after($('#tasksCard'));
 	try {
 		pendingTopics.clear();
 		activeBishkekDate = bishkekToday();
-		const route = portalRoute();
-		const daily = !(me.role === 'admin' && route.startsWith('admin/')) &&
-			route !== 'platform' && route !== 'organization';
-		await Promise.all([readPortalRevisions(), readOperations().catch(() => null), refresh({ initial: true, daily })]);
+		workingCalendarDay = undefined;
+		workingOperatingDay = undefined;
+		homeDailyStale = true;
+		await Promise.all([readPortalRevisions(), readOperations().catch(() => null), refresh({ initial: true, daily: false })]);
 		if (epoch !== sessionEpoch) return;
 		if (currentOperations() && me.role === 'staff' && period()?.requests_open && !availabilityDirty) renderAvailability();
 		$('#sessionStatus').hidden = true;
@@ -1527,6 +1737,7 @@ $('#saveAvailability').onclick = run(async () => {
 		let remaining = Math.max(0, 500 - (Date.now() - started));
 		if (remaining) await new Promise((resolve) => setTimeout(resolve, remaining));
 		renderAvailability();
+		void renderWorkActions();
 		document.querySelector('.availability-details').open = false;
 		notice('Пожелания отправлены');
 	} catch (err) {
@@ -1567,6 +1778,7 @@ $('#periodForm').onsubmit = run(async (e) => {
 	rememberPeriod();
 	await loadPeriod();
 	notice('Период создан.');
+	if (schedulePage() === 'create') navigatePortal('admin/schedule/periods');
 });
 $('#generate').onclick = run(async () => {
 	if (editorLoading) return;
@@ -1635,7 +1847,6 @@ function lockPublication(locked) {
 		'adminPeriodSelect',
 	])
 		$('#' + id).disabled = locked;
-	document.querySelectorAll('[data-period-step]').forEach((b) => (b.disabled = locked));
 	if (!locked) { syncPeriodNavigation(); queuePortalSync(); }
 }
 function publicationStorageKey(periodId) {
@@ -1805,7 +2016,7 @@ function taskGroups(tasks, prefix, editable = false, snapshot) {
 				.join('');
 			return renderTemplate('tpl-task-group', {
 				key: `${prefix}-${shift}`,
-				open: '',
+				open: prefix.startsWith('mine') ? 'open' : '',
 				title: shift === 'morning' ? 'Утро' : shift === 'evening' ? 'Вечер'
 					: esc(snapshot?.shifts?.find(type => type.id === shift.slice(5))?.name || 'Смена'),
 				count: `${rows.filter((t) => t.done).length}/${rows.length}`,
@@ -1821,13 +2032,107 @@ function dailyScheduleReader() {
 		if (!reads.has(key)) reads.set(key, Promise.resolve(request()).then(check));
 		return reads.get(key);
 	};
+	const workday = () => once('workday', () => db.rpc('workspace_operating_days')).then(rows => {
+		const selected = $('#activeDepartmentFilter').value || period()?.department_id;
+		const context = rows.find(item => item.department_id === selected) ?? rows[0];
+		const day = context?.operating_day;
+		const visible = periodsInWorkspace();
+		return { day, calendar: context?.calendar_day, zone: context?.timezone, department: context?.department_id,
+			period: visible.find(item => item.start_date <= day && item.end_date >= day &&
+				(!context?.department_id || item.department_id === context.department_id)) };
+	});
 	return {
+		workday,
 		version: (id) => once('version:' + id, () =>
 			db.from('schedule_versions').select('id,service_snapshot').eq('period_id', id).order('id', { ascending: false }).limit(1)),
 		roster: (id, day) => once('roster:' + id + ':' + day, () =>
 			db.from('assignments').select('user_id,shift').eq('version_id', id).eq('day', day)),
 	};
 }
+
+async function showNextShift(context, host, current) {
+	const future = periodsInWorkspace().filter(item => item.end_date > context.day &&
+		(!context.department || item.department_id === context.department));
+	if (!future.length) return;
+	const scheduled = await readPages((from, to) => db.from('schedule_versions').select('id,period_id,service_snapshot')
+		.in('period_id', future.map(item => item.id)).order('id', { ascending: false }).range(from, to), current);
+	const latest = new Map();
+	for (const version of scheduled) if (!latest.has(version.period_id)) latest.set(version.period_id, version);
+	const choices = [...latest.values()];
+	if (!current() || !choices.length) return;
+	let next;
+	for (let offset = 0; offset < choices.length; offset += 100) {
+		const batch = choices.slice(offset, offset + 100);
+		const rows = check(await db.from('assignments').select('version_id,day,shift').eq('user_id', me.id)
+			.in('version_id', batch.map(version => version.id)).gte('day', dayAdd(context.day, 1))
+			.order('day', { ascending: true }).limit(1));
+		if (!current()) return;
+		if (rows[0] && (!next || rows[0].day < next.day)) next = rows[0];
+	}
+	if (!next) return;
+	const version = choices.find(item => item.id === next.version_id);
+	const info = scheduleShift(version, next.shift);
+	const caption = document.createElement('p');
+	caption.textContent = 'Ближайшая смена · ' + label(next.day) + ' · ' + info.name;
+	host.append(caption, portalLink('home/schedule/personal/' + next.day + '/' + version.period_id, 'Открыть смену'));
+}
+
+let workActionsRequest = 0;
+async function renderWorkActions(daily = dailyScheduleReader()) {
+	const token = ++workActionsRequest;
+	const epoch = sessionEpoch;
+	const list = $('#workdayActionList');
+	if (!me || !portalModule('schedule')) {
+		list.replaceChildren();
+		$('#workdayActions').hidden = true;
+		return;
+	}
+	try {
+		const actions = [];
+		if (me.role === 'staff') {
+			const { day } = await daily.workday();
+			const open = periods.filter(item => item.requests_open && (!day || item.end_date >= day));
+			if (open.length) {
+				const sent = await readPages((from, to) => db.from('availability').select('period_id,day')
+					.eq('user_id', me.id).in('period_id', open.map(item => item.id))
+					.order('period_id').order('day').range(from, to), () => epoch === sessionEpoch && token === workActionsRequest);
+				for (const p of open) {
+					const submittedDays = new Set(sent.filter(row => row.period_id === p.id).map(row => row.day));
+					if (days(p).some(day => !submittedDays.has(day))) actions.push([
+						'home/preferences/' + p.id, 'Отправить пожелания', p.name,
+					]);
+				}
+			}
+		} else {
+			const { day, period: active } = await daily.workday();
+			if (active && !(await daily.version(active.id)).length) actions.push([
+				'admin/schedule', 'Подготовить график', active.name,
+			]);
+			if (day && !active) actions.push(['admin/schedule/periods/create', 'Создать период', 'Для операционного дня ' + label(day)]);
+		}
+		if (token !== workActionsRequest || epoch !== sessionEpoch) return;
+		list.replaceChildren(...actions.map(([route, title, note]) => {
+			const item = document.createElement('li');
+			const description = document.createElement('p');
+			description.textContent = note;
+			item.append(portalLink(route, title), description);
+			return item;
+		}));
+		$('#workdayActions').hidden = !actions.length;
+	} catch {
+		if (token !== workActionsRequest || epoch !== sessionEpoch) return;
+		const error = document.createElement('li');
+		const retry = document.createElement('button');
+		retry.type = 'button';
+		retry.className = 'secondary';
+		retry.textContent = 'Повторить';
+		retry.onclick = () => void renderWorkActions();
+		error.append('Не удалось проверить ожидающие действия. ', retry);
+		list.replaceChildren(error);
+		$('#workdayActions').hidden = false;
+	}
+}
+
 async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	const token = ++tasksRequest;
 	const card = $('#tasksCard'),
@@ -1841,7 +2146,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	if (me.role !== 'admin') {
 		const rows = check(await db.rpc('staff_active_tasks')) || [];
 		if (token !== tasksRequest || !me) return;
-		card.hidden = !rows.length;
+		card.hidden = false;
 		rememberDisclosures(list);
 		const dates = [...new Set(rows.map(task => task.day))];
 		const renderStaffGroups = (tasks, prefix) => dates
@@ -1852,12 +2157,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 			}).join('');
 		const mine = rows.filter(task => task.user_id === me.id);
 		$('#taskProgress').textContent = mine.length ? 'Выполнено ' + mine.filter(task => task.done).length + ' из ' + mine.length : '';
-		const colleagues = rows.filter(task => task.user_id !== me.id);
-		list.innerHTML = renderTemplate('tpl-load-tasks-h3', {
-			myTasks: renderStaffGroups(mine, 'mine'),
-			colleagueCount: colleagues.length,
-			colleagueTasks: renderStaffGroups(colleagues, 'colleagues'),
-		});
+		list.innerHTML = mine.length ? renderStaffGroups(mine, 'mine') : '<p>Актуальных задач нет.</p>';
 		list.querySelectorAll('[data-task]:not(:disabled)').forEach(
 			(el) =>
 				(el.onchange = run(async () => {
@@ -1884,8 +2184,8 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 		return;
 	}
 	$('#taskProgress').textContent = '';
-	const today = bishkekToday();
-	const p = periods.find((p) => p.start_date <= today && p.end_date >= today);
+	const { day: today, period: p } = await daily.workday();
+	if (token !== tasksRequest || !me) return;
 	card.hidden = false;
 	if (!p) {
 		list.textContent = 'На сегодня период не создан.';
@@ -1902,7 +2202,13 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	if (token !== tasksRequest) return;
 	// Запоминаем действия в раскрывающихся списках, сделанные во время запроса.
 	rememberDisclosures(list);
-	list.innerHTML = taskGroups(check(tasks), 'admin', false, latest[0].service_snapshot);
+	const rows = check(tasks);
+	const pending = rows.filter(task => !task.done);
+	$('#taskProgress').textContent = 'Выполнено ' + (rows.length - pending.length) + ' из ' + rows.length;
+	list.innerHTML = pending.length ? '<ul class="workday-task-list">' + pending.slice(0, 5).map(task =>
+		'<li><strong>' + esc(task.title) + '</strong><span>' + esc(profiles.find(person => person.id === task.user_id)?.name ?? 'Без исполнителя') + '</span></li>',
+	).join('') + '</ul>' : '<p>Незавершённых задач нет.</p>';
+	if (pending.length > 5) list.append(portalLink('admin/tasks', 'Все задачи · ' + pending.length));
 	restoreDisclosures(list);
 }
 // Запуск распределения для уже опубликованного графика.
@@ -1951,7 +2257,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 				})[char],
 		);
 	const card = document.querySelector('#zoneSettings');
-	const label = card.querySelector('[data-z-period]');
+	const periodLabel = card.querySelector('[data-z-period]');
 	const terrace = card.querySelector('[data-z-terrace]');
 	const switchText = card.querySelector('#terraceLabel');
 	const updateSwitch = () => {
@@ -1968,11 +2274,11 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 		card.hidden = me?.role !== 'admin';
 		if (card.hidden) return;
 		if (!selected) {
-			label.textContent = 'Сначала выберите период.';
+			periodLabel.textContent = 'Сначала выберите период.';
 			status.textContent = '';
 			return;
 		}
-		label.textContent = `Период: ${selected.name}`;
+		periodLabel.textContent = `Период: ${selected.name}`;
 		terrace.checked = selected.terrace_enabled;
 		updateSwitch();
 		loadedPeriod = String(selected.id);
@@ -2021,186 +2327,98 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 	// Заменяем вывод блока «Сегодня на смене».
 	renderToday = async function ({ propagate = false, daily = dailyScheduleReader() } = {}) {
 		const token = ++todayRequest;
-		const today = bishkekToday();
-		const content = document.querySelector('#todayContent');
-		const dateLabel = document.querySelector('#todayDate');
-		if (!content || !dateLabel) return;
-		dateLabel.textContent = new Intl.DateTimeFormat('ru-RU', {
-			timeZone: 'Asia/Bishkek',
-			weekday: 'long',
-			day: 'numeric',
-			month: 'long',
-		}).format(new Date());
-		content.textContent = 'Загружаем смену и зоны…';
-		const selected = periods.find((item) => item.start_date <= today && item.end_date >= today);
-		if (!selected) {
-			content.textContent = 'На сегодня период не создан.';
-			return;
-		}
+		const content = $('#todayContent');
+		const mine = $('#myWorkdayContent');
+		const staff = me?.role === 'staff';
+		const current = () => token === todayRequest && Boolean(me);
+		$('#myWorkday').hidden = !staff;
+		if (!content.hasChildNodes()) content.textContent = 'Загружаем состав смен…';
 		try {
-			const versions = await daily.version(selected.id);
-			if (token !== todayRequest || !me) return;
-			const version = versions[0]?.id;
-			if (!version) {
-				content.textContent = 'График на сегодня ещё не опубликован.';
-				return;
-			}
-			const results = await Promise.all([
-				daily.roster(version, today),
-				portalModule('zones') ? db
-					.from('zone_assignments')
-					.select('user_id,shift,zone_code,' + 'zone_definitions(title,tables_label)')
-					.eq('version_id', version)
-					.eq('day', today) : { data: [], error: null },
-			]);
-			const roster = results[0];
-			const zones = propagate ? check(results[1]) : results[1].data || [];
-			if (token !== todayRequest || !me) return;
+			const context = await daily.workday();
+			if (!current()) return;
+			const { day, calendar, zone, period: selected } = context;
+			workingCalendarDay = calendar;
+			workingOperatingDay = day;
+			const department = branchDepartments.find(item => item.id === context.department);
+			const branch = tenantData?.branches.find(item => item.id === activeBranch);
+			$('#workdayContext').textContent = [branch?.name, department?.name].filter(Boolean).join(' · ');
+			$('#workdayDate').textContent = calendar ? new Intl.DateTimeFormat('ru-RU', {
+				timeZone: zone, weekday: 'long', day: 'numeric', month: 'long',
+			}).format(new Date()) : '';
+			$('#todayDate').textContent = day ? 'Операционный день · ' + label(day) : '';
 
-			// Не показываем смесь данных разных публикаций.
-			const latest = check(
-				await db
-					.from('schedule_versions')
-					.select('id')
-					.eq('period_id', selected.id)
-					.order('id', {
-						ascending: false,
-					})
-					.limit(1),
-			);
-			if (token !== todayRequest || !me) return;
-			if (latest[0]?.id !== version) {
-				if (propagate) throw Error('График изменился во время загрузки');
-				content.textContent = 'График изменился. Обновите страницу.';
+			const version = selected && (await daily.version(selected.id))[0];
+			if (!current()) return;
+			if (!version) {
+				const message = !day ? 'Операционный день недоступен.' :
+					selected ? 'График на сегодня ещё не опубликован.' : 'На сегодня период не создан.';
+				content.textContent = message;
+				mine.textContent = message;
+				if (staff && day) await showNextShift(context, mine, current);
 				return;
 			}
-			const personName = (id) =>
-				profiles.find((person) => person.id === id)?.name || 'Сотрудник';
-			const configuration = versions[0]?.service_snapshot;
-			if (configuration) {
-				content.innerHTML = configuration.shifts.map(shift => {
-					const members = roster.filter(person => person.shift === shift.id);
-					if (!members.length) return '';
-					return renderTemplate('tpl-full-shift-block-div', {
-						heading: esc(branchScheduling.shiftLabel(shift)),
-						employees: members.map(person => {
-							const assignments = configuration.intervals.filter(interval => shift.intervals.includes(interval.id))
-								.map(interval => {
-									const zone = zones.find(row => row.user_id === person.user_id && row.shift === interval.id);
-									const definition = configuration.zones.find(item => (item.code ?? item.id) === zone?.zone_code);
-									const legacy = Array.isArray(zone?.zone_definitions) ? zone.zone_definitions[0] : zone?.zone_definitions;
-									return interval.name + ': ' + (definition ? definition.name + ' · ' + definition.items.join(', ') :
-										legacy ? legacy.title + ' · ' + legacy.tables_label : 'зона не назначена');
-								});
-							return renderTemplate('tpl-full-shift-block-li', {
-								name: esc(personName(person.user_id)), zone: esc(assignments.join(' · ')),
-							});
-						}).join(''),
-					});
-				}).join('') || 'На сегодня смен нет.';
-				return;
+			const [roster, zoneResult] = await Promise.all([
+				daily.roster(version.id, day),
+				portalModule('zones') ? db.from('zone_assignments')
+					.select('user_id,shift,zone_code,zone_definitions(title,tables_label)')
+					.eq('version_id', version.id).eq('day', day) : { data: [], error: null },
+			]);
+			if (!current()) return;
+			const latest = check(await db.from('schedule_versions').select('id')
+				.eq('period_id', selected.id).order('id', { ascending: false }).limit(1));
+			if (!current()) return;
+			if (latest[0]?.id !== version.id) throw Error('График изменился. Обновите страницу.');
+
+			const names = new Map(profiles.map(person => [person.id, person.name]));
+			const planned = roster.filter(row => names.has(row.user_id));
+			const snapshot = version.service_snapshot;
+			const shifts = snapshot?.shifts ?? branchScheduling.legacy;
+			const intervals = snapshot?.intervals ?? [{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' }];
+			const zoneRows = zoneResult.data ?? [];
+			const zoneSummary = (person, interval) => {
+				if (!portalModule('zones')) return '';
+				if (zoneResult.error) return 'Зоны временно недоступны';
+				const row = zoneRows.find(item => item.user_id === person.user_id && item.shift === interval);
+				if (!row) return '';
+				const configured = snapshot?.zones?.find(item => (item.code ?? item.id) === row.zone_code);
+				const legacy = Array.isArray(row.zone_definitions) ? row.zone_definitions[0] : row.zone_definitions;
+				return configured ? [configured.name, configured.items?.join(', ')].filter(Boolean).join(' · ') :
+					legacy ? [legacy.title, legacy.tables_label && 'столы ' + legacy.tables_label].filter(Boolean).join(' · ') : '';
+			};
+
+			const count = new Set(planned.map(row => row.user_id)).size;
+			const shiftsById = new Map(shifts.map(shift => [shift.id, shift]));
+			const groups = staff ? intervals.map(interval => ({ name: interval.name,
+				members: planned.filter(row => shiftsById.get(row.shift)?.intervals.includes(interval.id)) })) :
+				shifts.map(shift => ({ name: shift.name, members: planned.filter(row => row.shift === shift.id) }));
+			const unmapped = planned.filter(row => !groups.some(group => group.members.includes(row)));
+			if (unmapped.length) groups.push({ name: 'Другие смены', members: unmapped });
+			content.innerHTML = count ? '<p data-team-count>Запланировано сотрудников: ' + count + '</p><div class="workday-groups">' +
+				groups.filter(group => group.members.length).map(group => renderTemplate('tpl-full-shift-block-div', {
+					heading: esc(group.name) + ' · ' + new Set(group.members.map(row => row.user_id)).size,
+					employees: group.members.map(person => renderTemplate('tpl-full-shift-block-li', {
+						name: esc(names.get(person.user_id)),
+						zone: staff ? '' : esc([...new Set((shiftsById.get(person.shift)?.intervals ?? [])
+							.map(interval => zoneSummary(person, interval)).filter(Boolean))].join(' · ')),
+					})).join(''),
+				})).join('') + '</div>' : 'На этот операционный день смен нет.';
+			if (!staff) return;
+
+			const own = planned.find(row => row.user_id === me.id);
+			if (own) {
+				const shift = shifts.find(item => item.id === own.shift);
+				const zones = (shift?.intervals ?? []).map(interval => zoneSummary(own, interval)).filter(Boolean);
+				mine.innerHTML = '<p><strong>' + esc(shift ? branchScheduling.shiftLabel(shift) : own.shift) + '</strong></p>' +
+					[...new Set(zones)].map(value => '<p>' + esc(value) + '</p>').join('');
+			} else {
+				mine.textContent = day === calendar ? 'Сегодня у тебя выходной' : 'На этот операционный день смены нет.';
+				await showNextShift(context, mine, current);
 			}
-			const eligible = (shift) =>
-				shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д'];
-			function zoneText(userId, shift) {
-				if (results[1].error) {
-					return 'Не удалось загрузить зону';
-				}
-				const item = zones.find((zone) => zone.user_id === userId && zone.shift === shift);
-				const definition = Array.isArray(item?.zone_definitions)
-					? item.zone_definitions[0]
-					: item?.zone_definitions;
-				if (definition) {
-					return `${definition.title} · столы ${definition.tables_label}`;
-				}
-				const crew = roster.filter((person) => eligible(shift).includes(person.shift));
-				if (crew.length < 3 || crew.length > 6) {
-					return `Зона не рассчитана: в смене ${crew.length} сотрудников`;
-				}
-				if (crew.filter((person) => person.shift === 'д').length > 1) {
-					return 'Зона не рассчитана: в смене несколько дневников';
-				}
-				return 'Зона пока не назначена';
-			}
-			function list(shifts, taskShift) {
-				const people = roster
-					.filter((person) => shifts.includes(person.shift))
-					.sort((a, b) =>
-						personName(a.user_id).localeCompare(personName(b.user_id), 'ru'),
-					);
-				if (!people.length) return renderTemplate('tpl-list-p');
-				return renderTemplate('tpl-list-ul', {
-					employees: people
-						.map((person) =>
-							renderTemplate('tpl-list-li', {
-								name: safe(personName(person.user_id)),
-								zone: safe(zoneText(person.user_id, taskShift)),
-							}),
-						)
-						.join(''),
-				});
-			}
-			function fullShiftBlock(code, heading) {
-				const people = roster
-					.filter((person) => person.shift === code)
-					.sort((a, b) =>
-						personName(a.user_id).localeCompare(personName(b.user_id), 'ru'),
-					);
-				if (!people.length) return '';
-				return renderTemplate('tpl-full-shift-block-div', {
-					heading: safe(heading),
-					employees: people
-						.map((person) => {
-							const morningRow = zones.find(
-								(zone) =>
-									zone.user_id === person.user_id && zone.shift === 'morning',
-							);
-							const eveningRow = zones.find(
-								(zone) =>
-									zone.user_id === person.user_id && zone.shift === 'evening',
-							);
-							const definition = (row) =>
-								Array.isArray(row?.zone_definitions)
-									? row.zone_definitions[0]
-									: row?.zone_definitions;
-							const morning = definition(morningRow);
-							const evening = definition(eveningRow);
-							let details;
-							if (
-								morning &&
-								evening &&
-								morning.tables_label === evening.tables_label
-							) {
-								// При разной нумерации зон показываем общий участок.
-								details = safe(
-									morning.title === evening.title
-										? `${morning.title} · столы ${morning.tables_label}`
-										: `Постоянный участок · столы ${morning.tables_label}`,
-								);
-							} else {
-								details = renderTemplate('tpl-zone-lines', {
-									morning: safe(zoneText(person.user_id, 'morning')),
-									evening: safe(zoneText(person.user_id, 'evening')),
-								});
-							}
-							return renderTemplate('tpl-full-shift-block-li', {
-								name: safe(personName(person.user_id)),
-								zone: details,
-							});
-						})
-						.join(''),
-				});
-			}
-			content.innerHTML = renderTemplate('tpl-render-today-div', {
-				morning: list(['у'], 'morning'),
-				evening: list(['в'], 'evening'),
-				fullDay: fullShiftBlock('у/в', 'Весь день · открытие–закрытие'),
-				dayShift: fullShiftBlock('д', 'День · 11:00–21:00'),
-			});
 		} catch (error) {
-			if (token !== todayRequest || !me) return;
+			if (!current()) return;
+			content.textContent = 'Не удалось загрузить состав смен.';
+			mine.textContent = 'Не удалось загрузить смену.';
 			if (propagate) throw error;
-			content.textContent = `Не удалось загрузить смену: ${error.message || 'ошибка'}`;
 		}
 	};
 	document.addEventListener('portal:view-settings', () => void loadZoneSettings());
@@ -2220,12 +2438,6 @@ function syncPeriodNavigation() {
 	admin.replaceChildren(...[...main.options].map((option) => option.cloneNode(true)));
 	admin.value = main.value;
 	selectedPeriod = main.value;
-	const ordered = [...periods].sort((a, b) => a.start_date.localeCompare(b.start_date));
-	const index = ordered.findIndex((p) => String(p.id) === main.value);
-	document.querySelectorAll('[data-period-step]').forEach((button) => {
-		button.disabled =
-			publishing || index < 0 || !ordered[index + Number(button.dataset.periodStep)];
-	});
 }
 function choosePeriod(value) {
 	if (publishing) return;
@@ -2234,14 +2446,10 @@ function choosePeriod(value) {
 	$('#periodSelect').dispatchEvent(new Event('change'));
 }
 $('#adminPeriodSelect').addEventListener('change', (event) => choosePeriod(event.target.value));
-document.querySelectorAll('[data-period-step]').forEach((button) =>
-	button.addEventListener('click', () => {
-		const ordered = [...periods].sort((a, b) => a.start_date.localeCompare(b.start_date));
-		const index = ordered.findIndex((p) => String(p.id) === $('#periodSelect').value);
-		const next = ordered[index + Number(button.dataset.periodStep)];
-		if (next) choosePeriod(String(next.id));
-	}),
-);
+$('#publishedPeriodSelect').onchange = event => {
+	choosePeriod(event.target.value);
+	if ($('#dashboard').dataset.screen === 'shift') navigatePortal('home/schedule/personal');
+};
 // Доступные с клавиатуры вкладки: стрелки, Home/End, обычный Tab.
 function openAdminTab(name) {
 	document.querySelectorAll('[data-admin-tab]').forEach((button) => {
@@ -2300,7 +2508,6 @@ adminTabs.forEach((button) => {
 bindNotifications();
 init().catch((e) => notice('Ошибка: ' + e.message));
 
-const periodExceptionEditor = $('#periodExceptions');
 const periodExceptionRows = $('#periodExceptionRows');
 let activeExceptionSettings;
 
@@ -2404,13 +2611,15 @@ function renderPeriodCategories(overrides) {
 		return group;
 	}));
 }
-periodExceptionEditor.ontoggle = run(async () => {
-	if (!periodExceptionEditor.open) return;
+async function loadPeriodExceptions() {
+	const epoch = sessionEpoch;
 	const id = period()?.id;
 	if (!id || activeExceptionSettings?.id === id) return;
+	activeExceptionSettings = null;
 	periodExceptionRows.replaceChildren();
+	$('#periodExceptionStatus').textContent = 'Загружаем настройки периода…';
 	const settings = check(await db.rpc('period_settings', { p_period: id }));
-	if (period()?.id !== id) return;
+	if (epoch !== sessionEpoch || period()?.id !== id) return;
 	const overrides = settings?.settings?.overrides ?? {};
 	const selected = period();
 	const department = branchDepartments.find(item => item.id === selected.department_id);
@@ -2419,8 +2628,8 @@ periodExceptionEditor.ontoggle = run(async () => {
 	activeExceptionSettings = { id, revision: settings?.revision ?? null, defaults: overrides.default };
 	renderPeriodCategories(overrides);
 	for (const entry of [...(overrides.dates ?? []), ...(overrides.ranges ?? [])]) addPeriodException(entry);
-});
-$('#periodSelect').addEventListener('change', () => { periodExceptionEditor.open = false; });
+	$('#periodExceptionStatus').textContent = '';
+}
 $('#addPeriodException').onclick = () => addPeriodException();
 $('#periodExceptionsForm').onsubmit = run(async event => {
 	event.preventDefault();
@@ -2457,14 +2666,20 @@ $('#periodExceptionsForm').onsubmit = run(async event => {
 		p_period: active.id, p_expected: active.revision,
 		p_settings: { default: active.defaults ?? {}, ...categories, dates, ranges },
 	}));
+	if (period()?.id === active.id) editorPeriod = null;
 	$('#periodExceptionStatus').textContent = 'Исключения сохранены. Составьте черновик заново.';
 });
 
 $('#activeDepartmentFilter').onchange = run(async () => {
 	if (draftDirty && !confirm('Перейти в другое подразделение? Черновик сохранён в этой вкладке.')) {
 		$('#activeDepartmentFilter').value = period()?.department_id ?? '';
+		$('#adminDepartmentFilter').value = $('#activeDepartmentFilter').value;
 		return;
 	}
-	periodExceptionEditor.open = false;
 	await refresh();
 });
+$('#adminDepartmentFilter').onchange = event => {
+	const canonical = $('#activeDepartmentFilter');
+	canonical.value = event.target.value;
+	canonical.dispatchEvent(new Event('change'));
+};
