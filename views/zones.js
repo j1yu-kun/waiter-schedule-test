@@ -82,11 +82,7 @@
 			message.textContent = 'Выберите сегодня или будущую дату.';
 			return;
 		}
-		const selectedPeriod = periods
-			.filter((p) => p.start_date <= selectedDate && p.end_date >= selectedDate)
-			.sort(
-				(a, b) => b.start_date.localeCompare(a.start_date) || Number(b.id) - Number(a.id),
-			)[0];
+		const selectedPeriod = scheduleLifecycle.forDate(periodsInWorkspace(), selectedDate);
 		if (!selectedPeriod) {
 			message.textContent = 'Для этой даты период не создан.';
 			return;
@@ -277,7 +273,7 @@
 			'ru-RU',
 			{ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' },
 		);
-		const p = periods.find((p) => p.start_date <= date && p.end_date >= date);
+		const p = scheduleLifecycle.forDate(periodsInWorkspace(), date);
 		if (!p) {
 			message.textContent = 'Для этой даты период не создан.';
 			return;

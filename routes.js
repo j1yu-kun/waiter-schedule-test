@@ -44,7 +44,7 @@ function portalRoute() {
 const schedulePages = {
 	'admin/schedule/periods': ['periods', 'Периоды'],
 	'admin/schedule/periods/create': ['create', 'Создать период'],
-	'admin/schedule/periods/settings': ['settings', 'Настройки периода'],
+	'admin/schedule/periods/settings': ['settings', 'Потребность в сотрудниках'],
 	'admin/schedule/requests': ['requests', 'Пожелания'],
 	'admin/schedule': ['draft', 'Черновик'],
 	'admin/schedule/published': ['published', 'Опубликованный график'],
@@ -174,7 +174,8 @@ async function applyPortalRoute(transition) {
 	const requested = calendarView ? '' : route.startsWith('admin/') ? route.split('/')[1] : '';
 	const view = requested && allowed.includes(requested) && (me?.role === 'admin' || page) ? requested : '';
 	const routeChanged = displayedPortalHash !== location.hash;
-	$('#managementView').hidden = !management;
+	$('#managementView').hidden = !management || profile;
+	if (!profile) window.closePortalProfile?.();
 	$('#profileView').hidden = !profile;
 	$('#app').hidden = management || !me || registration || applications || profile;
 	$('#login').hidden = true;
@@ -216,7 +217,7 @@ async function applyPortalRoute(transition) {
 			$('#requestManagement').hidden = page !== 'requests';
 			$('#scheduleDraft').hidden = page !== 'draft';
 			$('.admin-period-bar').hidden = page === 'create';
-		} else $('.admin-period-bar').hidden = view === 'employees';
+		} else $('.admin-period-bar').hidden = view === 'employees' || view === 'tasks';
 		syncPeriodNavigation();
 	}
 	try {
@@ -268,11 +269,28 @@ async function applyPortalRoute(transition) {
 			const current = () => visit === routeVisit && epoch === sessionEpoch;
 			if (screen === 'preferences') {
 				const id = route.split('/')[2];
-				const request = id ? periods.find(item => String(item.id) === id && scheduleLifecycle.open(item)) :
-					scheduleLifecycle.open(period()) ? period() : periods.find(item => scheduleLifecycle.open(item));
+				const visible = periodsInWorkspace();
+				let request = scheduleLifecycle.preferencePeriod(visible, id);
+				// An old notification can still lead to the author's archived answers.
+				const archive = !request && id && visible.find(p => String(p.id) === id);
+				if (archive) {
+					const answers = check(await db.from('availability').select('day')
+						.eq('period_id', archive.id).eq('user_id', me.id));
+					if (!current()) return;
+					const answered = new Set(answers.map(item => item.day));
+					if (days(archive).every(day => answered.has(day))) {
+						archive.ownSubmitted = true;
+						request = archive;
+					}
+				}
 				if (request && request.id !== period()?.id) {
 					$('#periodSelect').value = request.id;
 					await loadPeriod({ daily: false });
+				} else if (request && !availabilityDirty && !draftGeneration && !editorLoading) {
+					const answers = check(await db.from('availability').select('*')
+						.eq('period_id', request.id).eq('user_id', me.id));
+					if (!current() || availabilityDirty || period()?.id !== request.id) return;
+					prefs = answers;
 				}
 				if (!current()) return;
 				if (request) renderAvailability();
@@ -362,11 +380,12 @@ const navigationIcons = {
 	zones: 'M3 4h18v16H3z M3 12h18 M12 4v16',
 	employees: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0m4-4a4 4 0 0 1 0 8',
 	settings: 'M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6',
-	preference: 'M3 20h18M5 15l10-10 4 4-10 10H5v-4m9-9 4 4',
+	profile: 'M4 20v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2z M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
 	more: 'M4 12h2m5 0h2m5 0h2',
 };
 
 function canLeavePortal() {
+	if (window.canLeaveProfile && !window.canLeaveProfile()) return false;
 	if (draftDirty && !storeLocalDraft() && !confirm('Черновик графика не удалось сохранить. Покинуть экран?')) return false;
 	return !$('#managementView').querySelector('form[data-unsaved]') ||
 		confirm('Есть несохранённые изменения в настройках. Покинуть экран?');
@@ -446,12 +465,13 @@ function portalNavigationItems(management, managementRoute, allowed) {
 		['home', 'Сегодня', 'home'],
 		portalModule('schedule') && ['home/schedule/personal', 'График', 'schedule'],
 		portalModule('tasks') && ['home/tasks', 'Задачи', 'tasks'],
-		portalModule('schedule') && ['home/preferences', 'Пожелания', 'preference'],
-		delegatedScheduleAccess() && ['admin/schedule/periods', 'Составление графика', 'schedule', null, true],
+		['home/profile', 'Профиль', 'profile'],
 	].filter(Boolean);
 }
 
 function activePortalNavigationPath(route, management, managementRoute, view) {
+	if (me?.role === 'staff' && (route === 'home/preferences' || route.startsWith('home/preferences/') ||
+		route.startsWith('admin/schedule') && delegatedScheduleAccess())) return 'home/schedule/personal';
 	if (view) return 'admin/' + view;
 	if (management) {
 		if (route === 'home/profile' || route === 'home/more') return route;
@@ -464,7 +484,6 @@ function activePortalNavigationPath(route, management, managementRoute, view) {
 	}
 	if (route === 'home/schedule') return me?.role === 'admin' ? 'admin/schedule' : 'home/schedule/personal';
 	if (route.startsWith('home/schedule/personal/')) return 'home/schedule/personal';
-	if (route.startsWith('home/preferences/')) return 'home/preferences';
 	if (route.startsWith('admin/schedule/')) return 'admin/schedule';
 	return route || 'home';
 }
@@ -533,19 +552,20 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 	$('#supportBanner').hidden = !supportReady || Boolean(management);
 
 	const page = schedulePage(route);
-	const schedules = !management && portalModule('schedule') && (route.startsWith('home/schedule') ||
+	const schedules = !management && portalModule('schedule') && (route.startsWith('home/preferences') || route.startsWith('home/schedule') ||
 		route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()));
 	if (schedules) {
 		const pages = route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()) ? [
 			['admin/schedule/periods', 'Периоды'], ['admin/schedule/requests', 'Пожелания'],
 			['admin/schedule', 'Черновик'], ...(me?.role === 'admin' ? [['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История']] : []),
 		] : [
-			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Команда'],
+			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Команда'], ['home/preferences', 'Пожелания'],
+			...(delegatedScheduleAccess() ? [['admin/schedule/periods', 'Составление графика']] : []),
 		];
 		tabs.hidden = false;
 		tabs.replaceChildren(...pages.map(([path, label]) => {
 			const anchor = portalLink(path, label);
-			if (route === path || path === 'admin/schedule/periods' && route.startsWith(path + '/') ||
+			if (route === path || path === 'home/preferences' && route.startsWith(path + '/') || path === 'admin/schedule/periods' && route.startsWith(path + '/') ||
 				path === 'admin/schedule/requests' && page === 'requests' || path === 'admin/schedule' && page === 'draft' ||
 				path === 'admin/schedule/published' && route === 'home/schedule' ||
 				path === 'home/schedule/personal' && route.startsWith(path + '/')) anchor.setAttribute('aria-current', 'page');
@@ -556,6 +576,7 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 		title.hidden = false;
 		title.textContent = route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()) && page
 			? Object.values(schedulePages).find(item => item[0] === page)?.[1]
+			: route.startsWith('home/preferences') ? 'Пожелания'
 			: route === 'home/schedule' ? 'Командный график'
 			: (route === 'home/schedule/personal' || route.startsWith('home/schedule/personal/period/')) && portalModule('schedule') ? 'Мой график'
 			: route.startsWith('home/schedule/personal/') && portalModule('schedule') ? 'Детали смены'
@@ -574,6 +595,7 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 		back.type = 'button';
 		back.className = 'secondary';
 		back.textContent = 'Назад';
+		if (route === 'home/profile') back.id = 'profileBack';
 		back.onclick = () => {
 			if (history.state?.portalBack) history.back();
 			else {

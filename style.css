@@ -118,16 +118,46 @@ p {
 }
 #login { margin: 26px auto; }
 #login h1, #profileView h1 { font-size: clamp(25px, 5vw, 32px); }
-.profile-card { max-width: 720px; margin-inline: auto; }
-.profile-fields { display: grid; gap: 0 18px; margin-bottom: 20px; }
-.profile-fields label { margin: 8px 0; }
-#profileAccess { display: grid; gap: 4px 16px; margin-bottom: 20px; }
-#profileAccess dt { font-weight: 750; }
-#profileAccess dd { margin: 0; padding-bottom: 8px; overflow-wrap: anywhere; }
-#profileAccess ul { margin: 0; padding-inline-start: 18px; }
-@media (min-width: 640px) {
-	.profile-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	#profileAccess { grid-template-columns: auto minmax(0, 1fr); }
+#profileView { max-width: 780px; overflow-wrap: anywhere; }
+#profileTitle { margin: 4px 0 var(--ds-space-3); }
+#profileCard { margin-block: var(--ds-space-3) 0; }
+.profile-heading { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: var(--ds-space-4); align-items: center; }
+#profileAvatar {
+	width: 84px; aspect-ratio: 1; position: relative; display: grid; place-items: center;
+	border-radius: 50%; overflow: hidden; background: var(--ds-tint); color: var(--ds-accent); font: var(--ds-heading-mobile);
+}
+#profileAvatar img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; }
+#profileName { margin: 0; font: var(--ds-subheading); }
+#profileJob { margin: var(--ds-space-1) 0 0; color: var(--ds-muted); }
+.profile-section { border-block-start: 1px solid var(--ds-border); margin-block-start: var(--ds-space-4); padding-block-start: var(--ds-space-4); }
+.profile-section h3 { margin: 0 0 var(--ds-space-3); font: var(--ds-strong); }
+.profile-section dl { display: grid; margin: 0; gap: var(--ds-space-2) var(--ds-space-4); grid-template-columns: 180px minmax(0,1fr); }
+.profile-section dt { color: var(--ds-muted); }
+.profile-section dd { margin: 0; font-weight: 500; }
+#profileAccess ul { margin: 0; padding: 0; list-style: none; }
+#profileEditor { padding: 0; margin: var(--ds-space-3) 0 0; border: 0; min-width: 0; }
+.profile-photo-actions, .profile-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
+#profileRemove.secondary { color: var(--ds-danger); }
+#profilePhotoHelp { margin-block: var(--ds-space-2) var(--ds-space-3); }
+.profile-fields { display: grid; gap: var(--ds-space-3) var(--ds-space-4); grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; padding-block: var(--ds-space-4); border-top: 1px solid var(--ds-border); }
+.profile-fields label { margin: 0; min-width: 0; }
+.profile-fields :is(input,select) { width: 100%; margin: var(--ds-space-1) 0 0; }
+#profileStatus, #profilePhotoStatus { margin: var(--ds-space-2) 0; color: var(--ds-accent); }
+#profileStatus[data-error], #profilePhotoStatus[data-error] { color: var(--ds-danger); }
+#profileError, #profileSave, #profileCancel { scroll-margin-block: var(--ds-space-4) calc(var(--ds-mobile-nav) + var(--ds-space-4)); }
+#profileError { padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-danger-bg); color: var(--ds-danger); }
+:is(#profileStatus,#profilePhotoStatus,#profileError):empty { display: none; }
+@media (max-width: 639px) {
+	#portalBreadcrumbs:has(#profileBack) { float: inline-start; margin: 0 var(--ds-space-3) 0 0; }
+	#profileTitle { min-height: var(--ds-target); display: flex; align-items: center; margin-top: 0; }
+	.profile-heading { grid-template-columns: auto minmax(0,1fr); gap: var(--ds-space-3); }
+	#profileAvatar { width: 64px; font: var(--ds-subheading); }
+	#profileEdit { grid-column: 1 / -1; }
+	.profile-section dl { grid-template-columns: 1fr; gap: 2px; }
+	.profile-section dt { font: var(--ds-compact); }
+	.profile-section dt:not(:first-child) { margin-block-start: var(--ds-space-2); }
+	.profile-fields { grid-template-columns: 1fr; }
+	:is(.profile-photo-actions, .profile-actions) button { flex: 1; padding-inline: var(--ds-space-2); }
 }
 label {
 	display: block;
@@ -253,7 +283,7 @@ input[type='checkbox'][role='switch']:checked::after { justify-self: end; backgr
 	font-weight: 500;
 }
 .day input {
-	display: inline;
+	display: inline-grid;
 	width: auto;
 	margin: 0 5px 0 0;
 }
@@ -268,8 +298,14 @@ input[type='checkbox'][role='switch']:checked::after { justify-self: end; backgr
 #availabilityGrid label:has(input[type="checkbox"]) {
 	display: inline-flex;
 	align-items: center;
-	min-block-size: 32px;
+	min-block-size: var(--ds-target);
 }
+#availabilityGrid label:has(input:checked) {
+	background: var(--ds-tint);
+	color: var(--ds-accent);
+	font-weight: 600;
+}
+#availabilityGrid .day:has(select) { grid-template-columns: minmax(0,1fr); }
 /* 06. Таблицы и обозначения смен */
 .scroll {
 	overflow: auto;
@@ -1730,7 +1766,7 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 .portal-shell #dashboard:not([data-screen='schedule']) #schedule,
 .portal-shell #dashboard:not([data-screen='personal']) #myShiftsCard,
 .portal-shell #dashboard:not([data-screen='shift']) #shiftDetails,
-.portal-shell #dashboard:not([data-screen='home']) :is(#workdayHeader, #workdayActions, #myWorkday),
+.portal-shell #dashboard:not([data-screen='home']) :is(#workdayHeader, #nextSchedule, #workdayActions, #myWorkday),
 .portal-shell #dashboard:not([data-screen='schedule'], [data-screen='personal'], [data-screen='shift']) #workingSchedulePicker,
 .portal-shell #dashboard:not([data-screen='home']) .today-card,
 .portal-shell #dashboard:not([data-screen='home'], [data-screen='tasks']) #tasksCard,
@@ -2019,14 +2055,12 @@ button.personal-day:hover { border-color: var(--ds-accent); }
 		overflow-wrap: anywhere;
 	}
 	#portalNavigation a:focus-visible { outline-offset: -2px; }
-	#portalNavigation a[href$="/home/preferences"] { white-space: nowrap; }
 	#portalNavigation .portal-desktop-only, #portalNavigation .portal-label-desktop { display: none; }
 	.portal-shell .toast { bottom: calc(var(--ds-mobile-nav) + env(safe-area-inset-bottom) + 12px); }
 	.portal-keyboard #portalNavigation { visibility: hidden; }
 	.portal-shell :is(input:not([type='checkbox'], [type='radio']), textarea, select) { font-size: 16px; }
 }
 @media (max-width: 359px) {
-	#portalNavigation a[href$="/home/preferences"] { font-size: 10px; }
 	.support-banner { grid-template-columns: auto minmax(0, 1fr); padding-block: var(--ds-space-2); }
 	.support-banner .secondary { grid-column: 2; justify-self: start; }
 	#portalNavigation {
@@ -2037,4 +2071,78 @@ button.personal-day:hover { border-color: var(--ds-accent); }
 @media (forced-colors: active) {
 	:is(input[type='checkbox'], input[type='radio'], select) { appearance: revert; background-image: none; }
 	:is(input[type='checkbox'], input[type='radio'])::after { display: none; }
+}
+
+/* 11-В · задачи, рабочий период и сбор пожеланий */
+#collectionSummary, #collectionSummary > div, #scheduleUpdates:not(:empty) {
+	display: grid; gap: var(--ds-space-2); overflow-wrap: anywhere;
+}
+#collectionSummary p, #branchDefaultValues p { margin: 0; }
+#collectionSummary span { font-variant-numeric: tabular-nums; }
+#collectionSummary progress { width: 100%; height: 8px; accent-color: var(--ds-accent); }
+#collectionSummary > div + div { border-block-start: 1px solid var(--ds-border); padding-block-start: var(--ds-space-2); }
+#nextSchedule h2 { margin-block-end: var(--ds-space-2); }
+#collectionSummary a, #scheduleUpdates a, #periodSettingsLink a, #tasksCard a {
+	color: var(--ds-accent); font: var(--ds-strong); display: inline-flex; align-items: center; min-height: var(--ds-target);
+}
+#scheduleUpdates span { font: var(--ds-compact); }
+#scheduleUpdates span a { display: flex; }
+#admin #periodForm {
+	display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+	align-items: end; gap: var(--ds-space-3);
+}
+#admin #periodForm > :is(label,button), #admin #periodForm input, #periodForm select { min-width: 0; width: 100%; margin: 0; }
+#periodForm .period-notes, #periodForm > button { grid-column: 1 / -1; }
+#periodForm .period-notes p { margin: 0; }
+#periodGap { font: var(--ds-strong); }
+#periodCategoryRows .operations-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: var(--ds-space-2); }
+#periodCategoryRows label { min-width: 0; }
+#periodCategoryRows input { width: 100%; min-width: 0; }
+#branchDefaultValues { display: grid; gap: var(--ds-space-2); padding-block: var(--ds-space-2); font: var(--ds-compact); }
+#periodExceptionsForm summary, .task-filters summary, .task-log summary {
+	min-height: var(--ds-target); align-content: center; cursor: pointer; font: var(--ds-strong); color: var(--ds-accent);
+}
+#configuredTasks { overflow-wrap: anywhere; }
+#configuredTasks .task-tabs {
+	display: grid; grid-template-columns: 1fr 1.34fr 1fr; gap: 4px; margin-block: 0 var(--ds-space-3);
+}
+#configuredTasks .task-tabs button { padding-inline: 2px; min-width: 0; }
+[data-task-status]:empty { margin: 0; }
+.task-toolbar { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--ds-space-2); margin-block: var(--ds-space-2); }
+#configuredTasks [data-task-content] > .task-toolbar { align-items: end; }
+#configuredTasks .task-filters .row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,165px),1fr)); gap: var(--ds-space-2); }
+#configuredTasks .task-filters label { margin: 0; }
+#configuredTasks .task-toolbar label { margin: 0; min-width: 0; flex: 1 1 142px; max-width: 220px; }
+.task-toolbar input { min-width: 0; width: 100%; }
+[data-assignments] h3 { margin: var(--ds-space-2) 0; font: var(--ds-subheading); }
+[data-assignments] article { border-block-start: 1px solid var(--ds-border); }
+.task-entry summary, .task-static {
+	display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; gap: 2px var(--ds-space-2);
+	position: relative; padding: var(--ds-space-2) 20px var(--ds-space-2) 0; min-height: var(--ds-target); font: var(--ds-compact);
+}
+.task-entry summary { cursor: pointer; list-style: none; }
+.task-entry summary::-webkit-details-marker { display: none; }
+.task-entry summary::after {
+	content: ''; position: absolute; right: 4px; width: 7px; height: 7px;
+	border-bottom: 2px solid var(--ds-accent); border-right: 2px solid var(--ds-accent); transform: rotate(45deg);
+}
+.task-entry[open] summary::after { transform: rotate(225deg); }
+.task-entry[open] { padding-bottom: var(--ds-space-3); }
+[data-assignments] h4 { grid-column: 1/-1; margin: 0; font: var(--ds-strong); }
+.task-entry p { white-space: pre-wrap; }
+#configuredTasks :is(label,select,input,textarea,.row > *,button) { min-width: 0; max-width: 100%; }
+#configuredTasks :is(select,textarea) { width: 100%; }
+@media (min-width: 760px) {
+	.task-entry summary, .task-static { grid-template-columns: minmax(0,1fr) minmax(0,1.25fr) minmax(70px,auto); }
+	[data-assignments] h4 { grid-column: auto; }
+	.workday-task-list li { grid-template-columns: minmax(0,1fr) auto auto; }
+	.workday-task-list li > strong { grid-column: auto; }
+	#admin #periodForm > button { width: fit-content; }
+}
+@media (max-width: 520px) {
+	#configuredTasks { padding: var(--ds-space-3); }
+	#configuredTasks .task-toolbar button { padding-inline: 10px; }
+	#configuredTasks [data-task-day-body] > .task-toolbar button { flex: 1; }
+	#configuredTasks .row > label { flex: 1 1 100%; }
+	#configuredTasks .task-tabs button { font-size: 13px; }
 }

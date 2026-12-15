@@ -136,22 +136,54 @@
 					</button>
 				</form>
 			</section>
-			<section id="profileView" class="card profile-card" aria-labelledby="profileTitle" hidden>
-				<button id="profileBack" type="button" class="secondary">Вернуться в портал</button>
+			<section id="profileView" aria-labelledby="profileTitle" hidden>
 				<h1 id="profileTitle">Мой профиль</h1>
-				<p id="profileStatus" role="status"></p>
-				<form id="profileForm" hidden>
-					<div class="profile-fields">
-						<label>Фамилия<input name="surname" maxlength="60" autocomplete="family-name"></label>
-						<label>Имя<input name="given_name" maxlength="60" autocomplete="given-name"></label>
-						<label>Отчество <span class="hint">(необязательно)</span><input name="patronymic" maxlength="60" autocomplete="additional-name"></label>
-						<label>Пол<select name="gender"><option value="">Не указан</option><option value="м">Мужской</option><option value="ж">Женский</option></select></label>
-						<label>Номер телефона<input name="phone" type="tel" maxlength="30" autocomplete="tel" placeholder="+996"></label>
+				<p id="profileStatus" role="status" aria-live="polite"></p>
+				<button type="button" class="secondary" id="profileRetry" hidden>Повторить загрузку</button>
+				<div id="profileCard" class="card profile-card" hidden>
+					<div class="profile-heading">
+						<div id="profileAvatar" aria-hidden="true"></div>
+						<div class="profile-identity">
+							<h2 id="profileName"></h2>
+							<p id="profileJob"></p>
+						</div>
+						<button type="button" id="profileEdit">Редактировать</button>
 					</div>
-					<h2>Доступ к порталу</h2>
-					<dl id="profileAccess"></dl>
-					<button type="submit">Сохранить</button>
-				</form>
+					<div id="profileRead">
+						<div class="profile-section">
+							<h3>Место работы и доступ</h3>
+							<dl id="profileAccess"></dl>
+						</div>
+						<div class="profile-section">
+							<h3>Личные данные</h3>
+							<dl id="profileContacts"></dl>
+						</div>
+					</div>
+					<form id="profileForm" hidden>
+						<fieldset id="profileEditor">
+							<legend class="ux-visually-hidden">Редактирование профиля</legend>
+							<div class="profile-photo-actions">
+								<input type="file" id="profileFile" accept="image/jpeg,image/png,image/webp" hidden>
+								<button type="button" id="profileChoose" class="secondary" aria-describedby="profilePhotoHelp">Добавить фото</button>
+								<button type="button" id="profileRemove" class="secondary" hidden>Удалить фото</button>
+							</div>
+							<p class="hint" id="profilePhotoHelp">JPG, PNG или WebP до 10 МБ. Фото видно только вам.</p>
+							<p id="profilePhotoStatus" role="status"></p>
+							<div class="profile-fields">
+								<label>Фамилия<input name="surname" maxlength="60" autocomplete="family-name"></label>
+								<label>Имя<input name="given_name" maxlength="60" autocomplete="given-name"></label>
+								<label>Отчество <span class="hint">(необязательно)</span><input name="patronymic" maxlength="60" autocomplete="additional-name"></label>
+								<label>Пол<select name="gender"><option value="">Не указан</option><option value="м">Мужской</option><option value="ж">Женский</option></select></label>
+								<label>Номер телефона<input name="phone" type="tel" maxlength="30" autocomplete="tel" placeholder="+996"></label>
+							</div>
+							<p id="profileError" role="alert" tabindex="-1"></p>
+							<div class="profile-actions">
+								<button type="submit" id="profileSave">Сохранить</button>
+								<button type="button" id="profileCancel" class="secondary">Отменить</button>
+							</div>
+						</fieldset>
+					</form>
+				</div>
 			</section>
 			<section id="workspacePending" class="card narrow" hidden>
 				<h2>Заявки на доступ</h2>
@@ -190,6 +222,9 @@
 					<section id="workdayHeader" class="workday-header">
 						<p id="workdayContext"></p><p id="workdayDate"></p><p id="scheduleUpdates"></p>
 					</section>
+					<section id="nextSchedule" class="card" aria-labelledby="nextScheduleTitle" hidden>
+						<h2 id="nextScheduleTitle">Следующий график</h2><div id="collectionSummary"></div>
+					</section>
 					<section id="workdayActions" class="workday-actions" hidden aria-labelledby="workdayActionsTitle">
 						<h2 id="workdayActionsTitle">Требует внимания</h2>
 						<ul id="workdayActionList"></ul>
@@ -201,11 +236,11 @@
 								<span id="availabilityTitle">Отправить желаемый график</span>
 								<span class="details-action">Открыть форму</span>
 							</summary>
-							<p>
+							<p class="preference-help">
 								Выберите дни смены. Если в какой-то день вы не можете работать,
 								оставьте его пустым — он будет считаться выходным.
 							</p>
-							<p>
+							<p class="preference-help">
 								Утро и вечер вместе означают готовность к полному дню. Дневная смена
 								выбирается отдельно.
 							</p>
@@ -404,7 +439,7 @@
 							<select id="adminPeriodSelect"></select>
 						</label>
 						<p id="schedulePeriodRange" class="hint" hidden></p>
-						<span class="hint">Изменения применяются к выбранному периоду</span>
+						<span id="periodSettingsLink"></span>
 					</div>
 					<div id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule">
 						<section class="card" id="periodDirectory" data-schedule-panel="periods" hidden aria-labelledby="periodDirectoryTitle">
@@ -431,20 +466,24 @@
 										Конец
 										<input type="date" id="end" required="" />
 									</label>
-									<p id="periodGap" class="hint" role="status" hidden></p>
 									<label id="collectionDeadlineField" hidden>Сбор пожеланий до конца дня
 										<input type="date" id="collectionDeadline" aria-describedby="collectionDeadlineHelp" />
 									</label>
-									<p id="collectionDeadlineHelp" class="hint" role="status" hidden></p>
-									<button>Создать период</button>
+									<div class="period-notes">
+										<p id="periodGap" role="status" hidden></p>
+										<p id="collectionDeadlineHelp" class="hint" role="status" hidden></p>
+									</div>
+									<button type="submit">Создать период</button>
 								</form>
 <div id="periodExceptions">
 	<form id="periodExceptionsForm" class="stack">
-		<p id="periodExceptionContext"></p><p>Изменения применяются при следующей публикации выбранного периода.</p>
-		<details><summary>Потребность на этот период</summary><div id="periodCategoryRows"></div></details>
+		<strong id="periodExceptionContext"></strong>
+		<p class="hint">Сохраните изменения и составьте черновик заново. Сотрудники увидят их после публикации графика. Настройки филиала сохранятся.</p>
+		<details id="branchDefaults" open><summary>Настройки филиала</summary><div id="branchDefaultValues"></div></details>
+		<details id="periodOverrides"><summary>Потребность на этот период</summary><p class="hint">Для каждого изменённого интервала заполните минимум и цель. Оставьте оба поля пустыми, чтобы использовать настройки филиала.</p><div id="periodCategoryRows"></div></details>
 <div id="periodExceptionRows"></div>
 		<div class="staffing-actions">
-			<button type="button" id="addPeriodException">Добавить исключение</button>
+			<button type="button" id="addPeriodException" class="secondary">Добавить исключение</button>
 			<button type="submit">Сохранить исключения</button>
 		</div>
 		<p id="periodExceptionStatus" role="status"></p>
@@ -466,7 +505,8 @@
 						<div class="card" id="scheduleDraft" data-schedule-panel="draft">
 							<h2>Составить график</h2>
 							<div class="row">
-								<button id="generate">Составить черновик</button>
+								<button id="generate" aria-describedby="draftProgress">Составить черновик</button>
+								<button id="retryDraftLoad" class="secondary" hidden>Повторить загрузку</button>
 								<button id="editPublished" class="secondary">
 									Изменить актуальный график
 								</button>
@@ -478,6 +518,7 @@
 									Утвердить и опубликовать
 								</button>
 							</div>
+							<p id="draftProgress" class="hint" role="status" hidden></p>
 							<p id="scheduleWorkflowStatus" role="status" hidden></p>
 							<p id="draftSavedBy" class="hint" hidden></p>
 							<div id="publicationStatus" class="notice" hidden="" role="status">
@@ -493,23 +534,26 @@
 					</div>
 					<div id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks" hidden="">
 						<section id="configuredTasks" class="card" hidden>
-							<div class="row" aria-label="Разделы задач">
+							<div class="ds-segments task-tabs" role="group" aria-label="Разделы задач">
 								<button type="button" class="secondary" data-task-section="today">Сегодня</button>
-								<button type="button" class="secondary" data-task-section="calendar">Календарь задач</button>
-								<button type="button" class="secondary" data-task-section="templates">Шаблоны задач</button>
-								<button type="button" class="secondary" data-task-section="rules">Правила распределения</button>
-								<button type="button" class="secondary" data-task-section="history">История назначений</button>
+								<button type="button" class="secondary" data-task-section="templates">Справочник</button>
+								<button type="button" class="secondary" data-task-section="history">История</button>
 							</div>
 							<p data-task-status role="status"></p>
 							<div data-task-content></div>
 						</section>
+						<div id="periodTaskGeneration" class="card" hidden>
+							<p id="periodTaskTarget"></p>
+							<button type="button" class="secondary" id="generateTasks">Добавить задачи за выбранный период</button>
+							<p class="hint">Добавятся недостающие назначения из справочника в последнюю публикацию рабочего периода.</p>
+						</div>
 						<details class="accordion card" id="catalogAccordion">
-							<summary>Справочник задач</summary>
+							<summary>Регулярные задачи по дням недели</summary>
 							<div class="accordion-body">
 								<section id="taskCatalog" class="">
 									<p>
 										Выберите дни отдельно для утра и вечера. Для назначения
-										новых задач нажмите «Распределить задачи» или опубликуйте
+										новых задач откройте «Сегодня» → «Добавить из справочника» или опубликуйте
 										график.
 									</p>
 									<p>
@@ -517,7 +561,7 @@
 										будущие дни. Выполненные и прошедшие сохраняются.
 									</p>
 
-									<button id="newTemplate" type="button">Добавить задачу</button>
+									<button id="newTemplate" type="button">Добавить по дням недели</button>
 									<div class="row">
 										<label>
 											Поиск
@@ -561,6 +605,7 @@
 													required=""
 												/>
 											</label>
+											<label>Описание<textarea id="templateDescription" maxlength="3000" rows="3"></textarea></label>
 											<fieldset>
 												<legend>Утро</legend>
 												<div class="weekday-grid">
@@ -737,67 +782,6 @@
 											</button>
 										</form>
 									</dialog>
-								</section>
-							</div>
-						</details>
-						<details class="accordion card" id="historyAccordion" open="">
-							<summary>Назначения и история</summary>
-							<div class="accordion-body">
-								<section id="taskHistory" class="">
-									<button id="generateTasks" type="button" class="secondary">
-										Добавить задачи из справочника
-									</button>
-									<p class="hint">
-										При публикации задачи распределяются автоматически. Эта
-										кнопка добавляет недостающие назначения после изменения
-										справочника.
-									</p>
-
-									<p>
-										Назначения на выбранную дату: просмотр, фильтры и ручное
-										переназначение.
-									</p>
-
-									<div class="row">
-										<label>
-											Дата
-											<input type="date" data-h="date" />
-											<select data-h="period" hidden=""></select>
-										</label>
-
-										<label>
-											Сотрудник
-											<select data-h="person">
-												<option value="">Все</option>
-											</select>
-										</label>
-
-										<label>
-											Смена
-											<select data-h="shift">
-												<option value="">Все</option>
-												<option value="morning">Утро</option>
-												<option value="evening">Вечер</option>
-											</select>
-										</label>
-
-										<label>
-											Статус
-											<select data-h="status">
-												<option value="">Все</option>
-												<option value="done">Выполнено</option>
-												<option value="pending">Не выполнено</option>
-											</select>
-										</label>
-
-										<button type="button" class="secondary" data-h="refresh">
-											Обновить
-										</button>
-									</div>
-
-									<p data-h="message" role="status" aria-live="polite"></p>
-									<div data-h="list"></div>
-									<div id="adminTaskList"></div>
 								</section>
 							</div>
 						</details>
@@ -1208,61 +1192,9 @@
 		<script type="text/html" id="tpl-render-p">
 			<p>Задач нет.</p>
 		</script>
-		<!-- tpl-render-button: render; поля: taskId. -->
-		<script type="text/html" id="tpl-render-button">
-			<button type="button" class="secondary" data-history-reassign="{{taskId}}">
-				Переназначить
-			</button>
-			<div data-history-editor hidden></div>
-		</script>
-		<!-- tpl-render-div-2: render; поля: title, name, shift, status, editor. -->
-		<script type="text/html" id="tpl-render-div-2">
-			<div class="request-row">
-				<div>
-					<strong>{{title}}</strong>
-					<p>{{name}} · {{shift}} · {{status}}</p>
-
-					{{editor}}
-				</div>
-			</div>
-		</script>
 		<!-- tpl-render-p-2: render; поля: нет. -->
 		<script type="text/html" id="tpl-render-p-2">
 			<p>Задач по выбранным фильтрам нет.</p>
-		</script>
-		<!-- tpl-render-option: render; поля: userId, name. -->
-		<script type="text/html" id="tpl-render-option">
-			<option value="{{userId}}">{{name}}</option>
-		</script>
-		<!-- tpl-render-label: render; поля: candidates. -->
-		<script type="text/html" id="tpl-render-label">
-			<label>
-				Новый исполнитель
-				<select data-new-assignee>
-					<option value="">Выберите сотрудника</option>
-					{{candidates}}
-				</select>
-			</label>
-			<button type="button" data-save-assignee>Сохранить</button>
-			<button type="button" class="secondary" data-cancel-assignee>Отмена</button>
-			<p data-assignee-message role="status"></p>
-		</script>
-		<!-- tpl-populate-periods-option: populate-periods; поля: periodId, name. -->
-		<script type="text/html" id="tpl-populate-periods-option">
-			<option value="{{periodId}}">{{name}}</option>
-		</script>
-		<!-- tpl-populate-periods-option-2: populate-periods; поля: нет. -->
-		<script type="text/html" id="tpl-populate-periods-option-2">
-			<option value="">Нет периода</option>
-		</script>
-		<!-- tpl-load-option: load; поля: userId, name. -->
-		<script type="text/html" id="tpl-load-option">
-			<option value="{{userId}}">{{name}}</option>
-		</script>
-		<!-- tpl-load-option-2: load; поля: options. -->
-		<script type="text/html" id="tpl-load-option-2">
-			<option value="">Все</option>
-			{{options}}
 		</script>
 		<!-- tpl-list-p: list; поля: нет. -->
 		<script type="text/html" id="tpl-list-p">

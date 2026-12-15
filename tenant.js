@@ -6,6 +6,7 @@ const prefKey = uid => 'waiter:branch:' + config.url + ':' + uid;
 const workspacePrefKey = (uid, slug) => prefKey(uid) + ':' + slug;
 function switchBranch(uid, value, route = 'home') {
  if (publishing) { notice('Дождитесь завершения публикации графика.'); return false; }
+ if (window.canLeaveProfile && !window.canLeaveProfile()) return false;
  if (draftDirty && !storeLocalDraft()) {
   notice('Сохраните черновик в редакторе перед сменой филиала.');
   return false;

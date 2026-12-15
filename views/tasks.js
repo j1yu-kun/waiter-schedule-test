@@ -53,7 +53,7 @@
 			const page = check(
 				await db
 					.from('task_templates')
-					.select('id,title,morning_days,evening_days,active')
+					.select('id,title,description,morning_days,evening_days,active')
 					.eq('archived', false)
 					.order('title')
 					.order('id')
@@ -121,7 +121,7 @@
 			if (!morning_days.length && !evening_days.length)
 				throw Error('Выберите хотя бы один день утром или вечером.');
 			const payload = {
-				title,
+				title, description: $('#templateDescription').value.trim(),
 				morning_days,
 				evening_days,
 			};
@@ -148,7 +148,7 @@
 							.single(),
 					);
 				reset();
-				notice('Задача сохранена. Для новых назначений нажмите «Распределить задачи».');
+				notice('Задача сохранена. Добавьте назначения из справочника на вкладке «Сегодня».');
 			});
 		} catch (error) {
 			$('#templateError').hidden = false;
@@ -163,6 +163,7 @@
 		if (button.dataset.action === 'edit') {
 			editing = task.id;
 			$('#templateTitle').value = task.title;
+			$('#templateDescription').value = task.description || '';
 			setDays('morning_days', task.morning_days);
 			setDays('evening_days', task.evening_days);
 			$('#saveTemplate').textContent = 'Сохранить изменения';
@@ -205,342 +206,12 @@
 					? 'Задача удалена'
 					: task.active
 						? 'Задача отключена'
-						: 'Задача включена. Нажмите «Распределить задачи».',
+						: 'Задача включена. Добавьте назначения из справочника на вкладке «Сегодня».',
 			);
 		});
 	});
 })();
-// История задач для администратора
-(() => {
-	const host = document.querySelector('#admin');
-	if (!host) return;
-	const card = document.querySelector('#taskHistory');
-	const el = (key) => card.querySelector(`[data-h="${key}"]`);
-	const escape = (value) =>
-		String(value ?? '').replace(
-			/[&<>"']/g,
-			(char) =>
-				({
-					'&': '&amp;',
-					'<': '&lt;',
-					'>': '&gt;',
-					'"': '&quot;',
-					"'": '&#39;',
-				})[char],
-		);
-	let rows = [];
-	let request = 0;
-	let version = null;
-	el('date').value = bishkekToday();
-	const name = (id) => profiles.find((person) => person.id === id)?.name || `Сотрудник ${id}`;
-	function render() {
-		if (me?.role !== 'admin') {
-			rows = [];
-			el('list').innerHTML = '';
-			el('message').textContent = '';
-			return;
-		}
-		const visible = rows.filter(
-			(task) =>
-				(!el('person').value || String(task.user_id) === el('person').value) &&
-				(!el('shift').value || task.shift === el('shift').value) &&
-				(!el('status').value || (el('status').value === 'done' ? task.done : !task.done)),
-		);
-		const completed = visible.filter((task) => task.done).length;
-		const shownDate = el('date').value;
-		const shownVersion = version;
-		el('message').textContent =
-			`По выбранным фильтрам выполнено ${completed} из ${visible.length}. ` +
-			`Всего за дату: ${rows.length}. Версия №${version}.`;
-		el('list').innerHTML = visible.length
-			? visible
-					.map((task) =>
-						renderTemplate('tpl-render-div-2', {
-							title: escape(task.title),
-							name: escape(name(task.user_id)),
-							shift: task.shift === 'morning' ? 'Утро' : 'Вечер',
-							status: escape([task.done ? '✅ Выполнено' : '⏳ Не выполнено', assignmentSourceLabel(task.source)]
-								.filter(Boolean).join(' · ')),
-							editor:
-								!task.done && shownDate >= bishkekToday()
-									? renderTemplate('tpl-render-button', {
-											taskId: escape(task.id),
-										})
-									: '',
-						}) + (task.canRelease && shownDate >= bishkekToday()
-							? '<button type="button" class="secondary" data-legacy-release="' + escape(task.id) +
-								'">Вернуть автоназначение</button>' : ''),
-					)
-					.join('')
-			: renderTemplate('tpl-render-p-2');
-		el('list').querySelectorAll('[data-legacy-release]').forEach(button => {
-			button.onclick = run(async () => {
-				const task = visible.find(item => String(item.id) === button.dataset.legacyRelease);
-				if (!task) return;
-				check(await db.rpc('release_task_assignment', {
-					p_version: version, p_task: task.id, p_expected_member: task.user_id,
-				}));
-				document.dispatchEvent(new Event('portal:tasks-changed'));
-			});
-		});
-		el('list')
-			.querySelectorAll('[data-history-reassign]')
-			.forEach((button) => {
-				button.onclick = async () => {
-					const task = visible.find(
-						(item) => String(item.id) === button.dataset.historyReassign,
-					);
-					if (!task) return;
-					const editor = button.nextElementSibling;
-					button.disabled = true;
-					editor.hidden = false;
-					editor.textContent = 'Загружаем сотрудников…';
-					try {
-						const roster = check(
-							await db
-								.from('assignments')
-								.select('user_id,shift')
-								.eq('version_id', shownVersion)
-								.eq('day', shownDate),
-						);
-						if (!button.isConnected || me?.role !== 'admin') return;
-						const shifts =
-							task.shift === 'morning' ? ['у', 'у/в', 'д'] : ['в', 'у/в', 'д'];
-						const candidates = [
-							...new Set(
-								roster
-									.filter(
-										(item) =>
-											shifts.includes(item.shift) &&
-											item.user_id !== task.user_id,
-									)
-									.map((item) => item.user_id),
-							),
-						].sort((a, b) => name(a).localeCompare(name(b), 'ru'));
-						if (!candidates.length) {
-							editor.textContent = 'В этой смене нет другого сотрудника.';
-							return;
-						}
-						editor.innerHTML = renderTemplate('tpl-render-label', {
-							candidates: candidates
-								.map((id) =>
-									renderTemplate('tpl-render-option', {
-										userId: escape(id),
-										name: escape(name(id)),
-									}),
-								)
-								.join(''),
-						});
-						const select = editor.querySelector('[data-new-assignee]');
-						const save = editor.querySelector('[data-save-assignee]');
-						const cancel = editor.querySelector('[data-cancel-assignee]');
-						const message = editor.querySelector('[data-assignee-message]');
-						cancel.onclick = () => {
-							editor.hidden = true;
-							editor.innerHTML = '';
-						};
-						save.onclick = async () => {
-							const newUser = select.value;
-							if (!newUser) {
-								message.textContent = 'Выберите сотрудника.';
-								return;
-							}
-							if (
-								!confirm(
-									`Передать задачу «${task.title}»?\n` +
-										`${name(task.user_id)} → ${name(newUser)}`,
-								)
-							)
-								return;
-							save.disabled = true;
-							cancel.disabled = true;
-							select.disabled = true;
-							message.textContent = 'Сохраняем…';
-							try {
-								check(
-									await db.rpc('reassign_task', {
-										p_task_id: task.id,
-										p_version_id: shownVersion,
-										p_expected_user: task.user_id,
-										p_new_user: newUser,
-									}),
-								);
-								notice('Задача переназначена');
-
-								// Обновляем историю и главную с текущими фильтрами.
-								await load();
-								await loadTasks();
-							} catch (error) {
-								message.textContent =
-									error.message || 'Не удалось переназначить задачу.';
-							} finally {
-								save.disabled = false;
-								cancel.disabled = false;
-								select.disabled = false;
-							}
-						};
-					} catch (error) {
-						editor.textContent = error.message || 'Не удалось загрузить сотрудников.';
-					} finally {
-						button.disabled = false;
-					}
-				};
-			});
-	}
-	function populatePeriods() {
-		const old = el('period').value;
-		const date = el('date').value;
-		const matching = periods.filter(
-			(period) => period.start_date <= date && period.end_date >= date,
-		);
-		el('period').innerHTML = matching.length
-			? matching
-					.map((period) =>
-						renderTemplate('tpl-populate-periods-option', {
-							periodId: escape(period.id),
-							name: escape(period.name),
-						}),
-					)
-					.join('')
-			: renderTemplate('tpl-populate-periods-option-2');
-		if (matching.some((period) => String(period.id) === old)) {
-			el('period').value = old;
-		}
-	}
-	async function latest(periodId) {
-		const data = check(
-			await db
-				.from('schedule_versions')
-				.select('id')
-				.eq('period_id', periodId)
-				.order('id', {
-					ascending: false,
-				})
-				.limit(1),
-		);
-		return data[0]?.id ?? null;
-	}
-	async function load() {
-		const token = ++request;
-		rows = [];
-		version = null;
-		el('list').innerHTML = '';
-		if (me?.role !== 'admin') {
-			el('message').textContent = '';
-			return;
-		}
-		const date = el('date').value;
-		const periodId = el('period').value;
-		if (!date || !periodId) {
-			el('message').textContent = 'Для этой даты период не создан.';
-			return;
-		}
-		el('message').textContent = 'Загружаем задачи…';
-		try {
-			const selectedVersion = await latest(periodId);
-			if (token !== request || me?.role !== 'admin') return;
-			if (!selectedVersion) {
-				el('message').textContent = 'В этом периоде ещё нет опубликованного графика.';
-				return;
-			}
-			const fetched = [];
-			for (let offset = 0; ; offset += 500) {
-				const page = check(
-					await db
-						.from('task_items')
-						.select('id,title,user_id,shift,done')
-						.eq('version_id', selectedVersion)
-						.eq('day', date)
-						.order('id')
-						.range(offset, offset + 499),
-				);
-				if (token !== request || me?.role !== 'admin') return;
-				fetched.push(...page);
-				if (page.length < 500) break;
-			}
-
-			// Проверяем, что график не перепубликовали во время загрузки.
-			const metadata = check(await db.rpc('manager_task_assignments', { p_version: selectedVersion, p_day: date }));
-			const sources = new Map((metadata || []).map(item => [String(item.id), item]));
-			for (const task of fetched) {
-				task.source = sources.get(String(task.id))?.source;
-				task.canRelease = sources.get(String(task.id))?.can_release;
-			}
-			const current = await latest(periodId);
-			if (token !== request || me?.role !== 'admin') return;
-			if (current !== selectedVersion) {
-				el('message').textContent =
-					'График изменился во время загрузки. Нажмите «Обновить».';
-				return;
-			}
-			rows = fetched.sort(
-				(a, b) =>
-					a.shift.localeCompare(b.shift) ||
-					Number(a.done) - Number(b.done) ||
-					a.title.localeCompare(b.title, 'ru'),
-			);
-			version = selectedVersion;
-			const previous = el('person').value;
-			const ids = [...new Set(rows.map((task) => task.user_id))].sort((a, b) =>
-				name(a).localeCompare(name(b), 'ru'),
-			);
-			el('person').innerHTML = renderTemplate('tpl-load-option-2', {
-				options: ids
-					.map((id) =>
-						renderTemplate('tpl-load-option', {
-							userId: escape(id),
-							name: escape(name(id)),
-						}),
-					)
-					.join(''),
-			});
-			if (ids.some((id) => String(id) === previous)) {
-				el('person').value = previous;
-			}
-			render();
-		} catch (error) {
-			if (token !== request) return;
-			rows = [];
-			el('list').innerHTML = '';
-			el('message').textContent =
-				`Не удалось загрузить историю: ${error.message || 'ошибка запроса'}`;
-		}
-	}
-	for (const key of ['person', 'shift', 'status']) {
-		el(key).addEventListener('change', () => {
-			if (version !== null) render();
-		});
-	}
-	el('date').addEventListener('change', () => {
-		populatePeriods();
-		void load();
-	});
-	el('period').addEventListener('change', () => {
-		void load();
-	});
-	el('refresh').addEventListener('click', () => {
-		populatePeriods();
-		void load();
-	});
-	for (const event of ['portal:tasks-changed', 'portal:data-changed', 'portal:remote-tasks'])
-		document.addEventListener(event, () => {
-			if (!visibleAdminView('tasks') || currentOperations() || !$('#historyAccordion').open || $('[data-history-editor]:not([hidden])')) return;
-			populatePeriods();
-			void load();
-		});
-	$('#historyAccordion').addEventListener('toggle', () => {
-		if ($('#historyAccordion').open && visibleAdminView('tasks') && !currentOperations()) {
-			populatePeriods();
-			void load();
-		}
-	});
-	document.addEventListener('portal:view-tasks', () => {
-		if (!$('#historyAccordion').open || currentOperations()) return;
-		populatePeriods();
-		void load();
-	});
-})();
-
+// Общий список назначений для стандартных и настроенных смен.
 (() => {
 	const host = $('#configuredTasks');
 	const content = host.querySelector('[data-task-content]');
@@ -663,13 +334,15 @@
 		const rules = (configuration.task_policy?.rules ?? []).filter(rule => rule.shifts)
 			.sort((a, b) => a.title.localeCompare(b.title, 'ru'));
 		const list = active => rules.filter(rule => rule.active === active).map(rule =>
-			'<article class="task-condition"><h4>' + esc(rule.title) + '</h4><p>' + esc(rule.description) +
-			'</p><div class="row"><button type="button" class="secondary" data-edit="' + rule.template_id +
+			'<article class="task-condition"><h4>' + esc(rule.title) + '</h4>' + (rule.description ? '<p>' + esc(rule.description) + '</p>' : '') +
+			'<div class="row"><button type="button" class="secondary" data-edit="' + rule.template_id +
 			'">Изменить</button><button type="button" class="secondary" data-copy="' + rule.template_id +
 			'">Дублировать</button><button type="button" class="secondary" data-toggle="' + rule.template_id + '">' +
 			(active ? 'Деактивировать' : 'Активировать') + '</button></div></article>').join('') || '<p>Шаблонов пока нет.</p>';
-		content.innerHTML = '<h3>Шаблоны задач</h3><button type="button" data-new-template>Создать шаблон</button>' +
+		content.innerHTML = '<div class="task-toolbar"><button type="button" data-new-template>Создать регулярную задачу</button>' +
+			'<button type="button" class="secondary" data-rules>Правила распределения</button></div>' +
 			'<h4>Активные</h4>' + list(true) + '<h4>Архив</h4>' + list(false);
+		content.querySelector('[data-rules]').onclick = showRules;
 		content.querySelector('[data-new-template]').onclick = () => editTemplate();
 		for (const rule of rules) {
 			content.querySelector('[data-edit="' + rule.template_id + '"]').onclick = () => editTemplate(rule);
@@ -683,7 +356,8 @@
 		const minimum = configuration?.task_policy?.minimum ?? (isB4Branch() ? 1 : 0);
 		content.innerHTML = '<h3>Правила распределения</h3><form class="row">' +
 			'<label>Минимум задач на сотрудника в день<input name="minimum" type="number" min="0" max="999" required value="' +
-			minimum + '"></label>' + action('Сохранить правила') + '</form>';
+			minimum + '"></label>' + action('Сохранить правила') + '<button class="secondary" type="button" data-back>Назад</button></form>';
+		content.querySelector('[data-back]').onclick = showTemplates;
 		const form = content.querySelector('form');
 		form.onsubmit = event => {
 			event.preventDefault();
@@ -695,7 +369,7 @@
 		const result = check(await db.from('task_assignment_history').select('title,day,actor_id,previous_member,member,issue,occurred_at,previous_source,source')
 			.order('id', { ascending: false }).limit(100));
 		if (token !== request || epoch !== sessionEpoch || section !== 'history') return;
-		content.innerHTML = '<h3>Последние изменения назначений</h3>' + (result.map(entry =>
+		content.querySelector('[data-log]').innerHTML = (result.map(entry =>
 			'<article class="task-condition"><strong>' + esc(entry.title) + '</strong><p>' +
 			esc(entry.day + ' · ' + new Date(entry.occurred_at).toLocaleString('ru', { timeZone: 'Asia/Bishkek' })) +
 			'</p><p>' + esc(person(entry.previous_member) + ' → ' + person(entry.member)) +
@@ -704,33 +378,137 @@
 				assignmentSourceLabel(entry.source)].filter(Boolean).join(' → ')) + '</p></article>').join('') || '<p>Изменений пока нет.</p>');
 	}
 
+	async function startRegular() {
+		section = 'templates';
+		date = '';
+		await refreshConfigured(false);
+		if (section !== 'templates' || !visibleAdminView('tasks')) return;
+		if (configuration) editTemplate();
+		else $('#newTemplate').click();
+	}
+
+	function showNoSchedule(body, message) {
+		body.textContent = message;
+		if (section === 'history') return;
+		body.insertAdjacentHTML('afterbegin', '<div class="task-toolbar"><button type="button" data-create-task aria-expanded="false">Создать задачу</button></div>' +
+			'<div data-choices hidden><button type="button" data-repeat>Регулярная задача</button><p>Для разовой задачи нужен опубликованный график.</p></div>');
+		const trigger = body.querySelector('[data-create-task]');
+		const choices = body.querySelector('[data-choices]');
+		trigger.onclick = () => {
+			choices.hidden = !choices.hidden;
+			trigger.setAttribute('aria-expanded', String(!choices.hidden));
+		};
+		body.querySelector('[data-repeat]').onclick = startRegular;
+	}
+
+	function renderAssignments(body, rows, version, assignments, available, editable, history) {
+		if (!rows.length) {
+			body.insertAdjacentHTML('beforeend', '<p>На эту дату задач пока нет.</p>');
+			return;
+		}
+		const shiftLabel = id => shiftName(id, version.service_snapshot);
+		const shifts = [...new Set(rows.map(row => row.shift))];
+		const people = [...new Set(rows.map(row => row.user_id).filter(Boolean))];
+		body.insertAdjacentHTML('beforeend', '<details class="task-filters"' + (history ? ' open' : '') +
+			'><summary>Фильтры</summary><div class="row"><label>Сотрудник<select data-h="person">' + option('', 'Все сотрудники') +
+			people.map(id => option(id, person(id))).join('') + '</select></label><label>Смена<select data-h="shift">' +
+			option('', 'Все смены') + shifts.map(id => option(id, shiftLabel(id))).join('') +
+			'</select></label><label>Статус<select data-h="status">' + option('', 'Все задачи') +
+			option('done', 'Выполнено') + option('pending', 'Не выполнено') +
+			'</select></label></div></details><div data-assignments></div>');
+		const list = body.querySelector('[data-assignments]');
+		const renderRow = row => {
+			const meta = assignments.get(String(row.id));
+			const canChange = editable && !row.done;
+			const summary = '<h4>' + esc(row.title) + '</h4><span>' +
+				esc([shiftLabel(row.shift), row.done ? 'Выполнено' : row.user_id ? 'Назначено' : 'Не назначено',
+					row.user_id ? person(row.user_id) : '', meta?.issue].filter(Boolean).join(' · ')) +
+				'</span><small class="hint">' + esc(assignmentSourceLabel(meta?.source)) + '</small>';
+			const details = (row.description ? '<p>' + esc(row.description) + '</p>' : '') +
+				(canChange ? '<form class="row" data-assignment="' + row.id + '"><label>Исполнитель<select name="member">' +
+					available(row.shift, row.user_id) + '</select></label>' + action('Сохранить назначение') + '</form>' +
+					(meta?.can_release ? '<button class="secondary" type="button" data-release="' + row.id +
+						'">Вернуть автоназначение</button>' : '') : '');
+			return '<article data-task-id="' + row.id + '">' + (details ?
+				'<details class="task-entry"><summary>' + summary + '</summary>' + details + '</details>' :
+				'<div class="task-static">' + summary + '</div>') + '</article>';
+		};
+		list.innerHTML = shifts.map(id => '<section><h3></h3>' +
+			rows.filter(row => row.shift === id).map(renderRow).join('') + '</section>').join('') +
+			'<p hidden>Нет задач с такими фильтрами. Измените условия отбора.</p>';
+		const filters = body.querySelector('.task-filters');
+		const field = name => filters.querySelector('[data-h="' + name + '"]').value;
+		const elements = new Map([...list.querySelectorAll('article')].map(el => [el.dataset.taskId, el]));
+		const groups = [...list.querySelectorAll('section')];
+		filters.onchange = () => {
+			const employee = field('person'), shift = field('shift'), status = field('status');
+			const visible = rows.filter(row => {
+				const show = (!employee || String(row.user_id) === employee) && (!shift || row.shift === shift) &&
+					(!status || Boolean(row.done) === (status === 'done'));
+				elements.get(String(row.id)).hidden = !show;
+				return show;
+			});
+			groups.forEach((group, i) => {
+				const subset = visible.filter(row => row.shift === shifts[i]);
+				group.hidden = !subset.length;
+				group.querySelector('h3').textContent = shiftLabel(shifts[i]) + ' · выполнено ' +
+					subset.filter(row => row.done).length + ' из ' + subset.length;
+			});
+			list.lastElementChild.hidden = Boolean(visible.length);
+		};
+		filters.onchange();
+	}
+
 	async function showDay(token) {
-		const selected = section === 'today' ? bishkekToday() : date || bishkekToday();
-		content.innerHTML = '<h3>' + (section === 'today' ? 'Сегодня' : 'Календарь задач') + '</h3>' +
-			(section === 'calendar' ? '<label>Дата задач<input type="date" data-task-day value="' + esc(selected) + '"></label>' : '') +
+		const daily = dailyScheduleReader();
+		const context = await daily.workday();
+		if (token !== request || epoch !== sessionEpoch) return;
+		const history = section === 'history';
+		const selected = date || (history && context.day ? dayAdd(context.day, -1) : context.day);
+		if (!selected) { content.textContent = 'Операционный день недоступен.'; return; }
+		content.innerHTML = '<div class="task-toolbar"><label>Дата задач<input type="date" data-task-day value="' + esc(selected) + '"></label>' +
+			(!history && selected !== context.day ? '<button class="secondary" data-reset-day>К сегодняшним</button>' : '') +
+			'<button class="secondary" data-refresh-day>Обновить</button></div>' +
+			(history ? '<details class="task-log"><summary>Журнал изменений назначений</summary><div data-log>Загрузка…</div></details>' : '') +
 			'<div data-task-day-body>Загружаем задачи…</div>';
 		const picker = content.querySelector('[data-task-day]');
-		if (picker) picker.onchange = () => { date = picker.value; refreshConfigured(false); };
-		const p = periods.find(period => period.start_date <= selected && period.end_date >= selected);
+		picker.onchange = () => {
+			if (!picker.value) return;
+			date = picker.value;
+			section = date < context.day ? 'history' : 'today';
+			refreshConfigured(false);
+		};
+		content.querySelector('[data-refresh-day]').onclick = () => refreshConfigured(false);
+		const reset = content.querySelector('[data-reset-day]');
+		if (reset) reset.onclick = () => { date=''; refreshConfigured(false); };
+		if (history) void showHistory(token).catch(() => {
+			if (token === request && epoch === sessionEpoch && section === 'history') {
+				content.querySelector('[data-log]').textContent = 'Не удалось загрузить журнал. Обновите список.';
+			}
+		});
+		const p = scheduleLifecycle.forDate(periodsInWorkspace(), selected, context.department);
 		const body = content.querySelector('[data-task-day-body]');
-		if (!p) { body.textContent = 'На эту дату период не создан.'; return; }
-		const daily = dailyScheduleReader();
+		if (!p) { showNoSchedule(body, 'На эту дату период не создан.'); return; }
 		const [version] = await daily.version(p.id);
 		if (token !== request || epoch !== sessionEpoch) return;
-		if (!version) { body.textContent = 'График ещё не опубликован.'; return; }
+		if (!version) { showNoSchedule(body, 'График ещё не опубликован.'); return; }
 		const [rows, roster, metadata] = await Promise.all([
-			db.from('task_items').select('id,title,description,day,shift,user_id,done')
-				.eq('version_id', version.id).eq('day', selected).order('id').then(check),
+			readPages((from,to) => db.from('task_items').select('id,title,description,day,shift,user_id,done')
+				.eq('version_id', version.id).eq('day', selected).order('id').range(from,to),
+				() => token === request && epoch === sessionEpoch),
 			daily.roster(version.id, selected),
 			db.rpc('manager_task_assignments', { p_version: version.id, p_day: selected }).then(check),
 		]);
 		if (token !== request || epoch !== sessionEpoch) return;
+		const latest = await dailyScheduleReader().version(p.id);
+		if (token !== request || epoch !== sessionEpoch) return;
+		if (latest[0]?.id !== version.id) throw Error('График изменился во время загрузки. Обновите список.');
 		const assignments = new Map((metadata || []).map(item => [String(item.id), item]));
 		const available = (shift, member, allowEmpty = true) => (allowEmpty ? option('', 'Не назначено', member) : '') +
 			roster.filter(entry => shift.startsWith('type:') ? entry.shift === shift.slice(5)
 				: shiftCovers(version.service_snapshot, entry.shift, shift))
 				.map(entry => option(entry.user_id, person(entry.user_id), member)).join('');
-		const editable = selected >= bishkekToday();
+		const editable = !history && selected >= bishkekToday();
 		const shifts = version.service_snapshot?.shifts?.filter(shift => shift.active) ?? [
 			{ id: 'morning', name: 'Утро' }, { id: 'evening', name: 'Вечер' },
 		];
@@ -745,30 +523,44 @@
 		const deficit = belowMinimum.length ? '<p>Минимум задач (' + minimum + ') не достигнут: ' +
 			belowMinimum.map(([id, count]) => esc(person(id) + ' ' + count + '/' + minimum)).join(', ') +
 			'. Проверьте число задач, условия шаблонов и закреплённые назначения.</p>' : '';
-		body.innerHTML = deficit + (editable && shifts.length ? '<details><summary>Разовая задача</summary>' +
+		body.innerHTML = (editable && shifts.length ? '<div class="task-toolbar"><button type="button" data-create-task aria-expanded="false">Создать задачу</button>' +
+			'<button type="button" class="secondary" data-generate>Добавить из справочника</button></div>' +
+			'<div class="task-toolbar" data-choices hidden><button type="button" class="secondary" data-once>Разовая задача</button>' +
+			'<button type="button" class="secondary" data-repeat>Регулярная задача</button></div>' +
+			'<div data-once-editor hidden><h3>Разовая задача</h3>' +
 			'<form class="task-config-form" data-one-off><label>Название<input name="title" required maxlength="200"></label>' +
 			'<label>Описание<textarea name="description" maxlength="3000" rows="2"></textarea></label>' +
 			'<div class="row"><label>Тип смены<select name="shift">' +
 			shifts.map(shift => option(shift.id,shift.name)).join('') +
 			'</select></label><label>Исполнители<select name="member" multiple></select></label></div>' + action('Добавить задачу') +
-			'</form></details><button type="button" class="secondary" data-generate>Добавить задачи из шаблонов</button>' : '') +
-			(rows.map(row => '<article class="task-condition"><h4>' + esc(row.title) + '</h4><p>' +
-				esc([shiftName(row.shift,version.service_snapshot), row.done ? 'Выполнено' : row.user_id ? 'Назначено' : 'Не назначено',
-					row.user_id ? person(row.user_id) : '', assignments.get(String(row.id))?.issue].filter(Boolean).join(' · ')) +
-				' <small class="hint">' + esc(assignmentSourceLabel(assignments.get(String(row.id))?.source)) + '</small>' +
-				'</p>' + (row.description ? '<p>' + esc(row.description) + '</p>' : '') +
-				(editable && !row.done ? '<details><summary>Изменить исполнителя</summary><form class="row" data-assignment="' +
-				row.id + '"><label>Исполнитель<select name="member">' + available(row.shift,row.user_id) +
-				'</select></label>' + action('Сохранить назначение') + '</form>' +
-				(assignments.get(String(row.id))?.can_release ? '<button class="secondary" type="button" data-release="' +
-					row.id + '">Вернуть автоназначение</button>' : '') + '</details>' : '') + '</article>').join('') ||
-				'<p>На эту дату задач пока нет.</p>');
+			'</form></div>' : '') + deficit;
+		renderAssignments(body, rows, version, assignments, available, editable, history);
 		const oneOff = body.querySelector('[data-one-off]');
 		const manage = params => mutate(async () => check(await db.rpc('manage_task', {
 			p_version: version.id, p_task: null, p_day: selected, p_shift: null, p_title: null,
 			p_description: null, p_member: null, p_expected_member: null, ...params,
 		})));
 		if (oneOff) {
+			const create = body.querySelector('[data-create-task]');
+			const choices = body.querySelector('[data-choices]');
+			const editor = body.querySelector('[data-once-editor]');
+			create.onclick = () => {
+				const opening = choices.hidden;
+				choices.hidden = !opening;
+				editor.hidden = true;
+				create.textContent = 'Создать задачу';
+				create.setAttribute('aria-expanded', String(opening));
+			};
+			body.querySelector('[data-once]').onclick = () => {
+				choices.hidden = true;
+				editor.hidden = false;
+				create.textContent = 'Сменить тип задачи';
+				oneOff.elements.title.focus();
+			};
+			body.querySelector('[data-repeat]').onclick = () => {
+				const filled = oneOff.elements.title.value || oneOff.elements.description.value || oneOff.elements.member.selectedOptions.length;
+				if (!filled || confirm('Открыть регулярную задачу и сбросить несохранённую разовую?')) startRegular();
+			};
 			const update = () => {
 				const shift = oneOff.elements.shift.value;
 				const assignmentShift = ['morning', 'evening'].includes(shift) ? shift : 'type:' + shift;
@@ -784,8 +576,10 @@
 					p_members: new FormData(oneOff).getAll('member'),
 				})));
 			};
-			body.querySelector('[data-generate]').onclick = () => mutate(async () =>
-				check(await db.rpc('generate_tasks_for_version', { p_version: version.id })));
+			body.querySelector('[data-generate]').onclick = () => {
+				if (confirm('Добавить недостающие задачи за весь период «' + periodCaption(p) + '»?'))
+					mutate(async () => check(await db.rpc('generate_tasks_for_version', { p_version: version.id })));
+			};
 		}
 		for (const row of rows) {
 			const release = body.querySelector('[data-release="' + row.id + '"]');
@@ -814,25 +608,30 @@
 		}
 		try {
 			if (reload || !configuration) {
-				const result = useCache && operationsContext?.epoch === currentEpoch
+				const result = useCache && operationsContext?.epoch === currentEpoch && !operationsContext.planningOnly
 					? operationsContext : await readOperations();
 				if (token !== request || currentEpoch !== sessionEpoch || !visibleAdminView('tasks')) return;
 				configuration = result.operations;
 				revision = result.revision;
 			}
 			host.hidden = false;
-			$('#historyAccordion').hidden = Boolean(configuration);
-			$('#catalogAccordion').hidden = Boolean(configuration) && !isB4Branch();
-			if (!configuration && ['templates', 'rules'].includes(section)) section = 'today';
-			buttons.forEach(button => {
-				const name = button.dataset.taskSection;
-				button.hidden = !configuration && ['templates', 'rules'].includes(name);
-				button.setAttribute('aria-pressed', String(name === section));
-			});
-			if (section === 'templates') showTemplates();
-			else if (section === 'rules') showRules();
-			else if (section === 'history') await showHistory(token);
-			else await showDay(token);
+			const catalog = section === 'templates';
+			const legacy = catalog && (!configuration || isB4Branch());
+			$('#catalogAccordion').hidden = !legacy;
+			$('#newTemplate').hidden = !configuration;
+			$('#catalogAccordion').open = legacy && !configuration;
+			$('#periodTaskGeneration').hidden = !catalog || Boolean(configuration);
+			$('.admin-period-bar').hidden = !(catalog && !configuration) && branchDepartments.length <= 1;
+			$('#adminPeriodSelect').closest('label').hidden = !(catalog && !configuration);
+			$('#periodSettingsLink').hidden = true;
+			$('#schedulePeriodRange').hidden = true;
+			buttons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.taskSection === section)));
+			if (catalog && configuration) showTemplates();
+			else if (catalog) {
+				content.innerHTML = '<button type="button" data-regular>Создать регулярную задачу</button>';
+				content.querySelector('[data-regular]').onclick = startRegular;
+				$('#newTemplate').hidden = true;
+			} else await showDay(token);
 		} catch (error) {
 			if (token !== request || currentEpoch !== sessionEpoch) return;
 			host.hidden = false;
@@ -851,13 +650,14 @@
 	}
 	buttons.forEach(button => {
 		button.onclick = () => {
+			date = '';
 			section = button.dataset.taskSection;
 			status.textContent = '';
 			refreshConfigured(false);
 		};
 	});
-	document.addEventListener('portal:view-tasks', () => refreshConfigured(true, true));
+	document.addEventListener('portal:view-tasks', () => { section = 'today'; date = ''; refreshConfigured(true, true); });
 	document.addEventListener('portal:remote-tasks', () => {
-		if (section === 'today' || section === 'calendar' || section === 'history') refreshConfigured(false);
+		if (section !== 'templates' && !busy && !host.querySelector('[data-once-editor]:not([hidden]),.task-entry[open]')) refreshConfigured(false);
 	});
 })();
