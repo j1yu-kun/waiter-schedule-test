@@ -46,6 +46,7 @@ const schedulePages = {
 	'admin/schedule/periods/create': ['create', 'Создать период'],
 	'admin/schedule/periods/settings': ['settings', 'Потребность в сотрудниках'],
 	'admin/schedule/requests': ['requests', 'Пожелания'],
+	'admin/schedule/time-off': ['time-off', 'Отгулы'],
 	'admin/schedule': ['draft', 'Черновик'],
 	'admin/schedule/published': ['published', 'Опубликованный график'],
 	'admin/schedule/history': ['history', 'История'],
@@ -172,7 +173,8 @@ async function applyPortalRoute(transition) {
 	const personalView = /^home\/schedule\/personal(?:\/(?:period|\d{4}-\d{2}-\d{2})\/\d+)?$/.test(route);
 	const preferenceView = /^home\/preferences(?:\/\d+)?$/.test(route);
 	const requested = calendarView ? '' : route.startsWith('admin/') ? route.split('/')[1] : '';
-	const view = requested && allowed.includes(requested) && (me?.role === 'admin' || page) ? requested : '';
+	const view = requested && allowed.includes(requested) &&
+		(me?.role === 'admin' || page && page !== 'time-off') ? requested : '';
 	const routeChanged = displayedPortalHash !== location.hash;
 	$('#managementView').hidden = !management || profile;
 	if (!profile) window.closePortalProfile?.();
@@ -215,8 +217,9 @@ async function applyPortalRoute(transition) {
 			$('#periodForm').hidden = page !== 'create';
 			$('#periodExceptions').hidden = page !== 'settings';
 			$('#requestManagement').hidden = page !== 'requests';
+			$('#timeOffQueue').hidden = page !== 'time-off';
 			$('#scheduleDraft').hidden = page !== 'draft';
-			$('.admin-period-bar').hidden = page === 'create';
+			$('.admin-period-bar').hidden = page === 'create' || page === 'time-off';
 		} else $('.admin-period-bar').hidden = view === 'employees' || view === 'tasks';
 		syncPeriodNavigation();
 	}
@@ -298,6 +301,7 @@ async function applyPortalRoute(transition) {
 			}
 			if (screen === 'shift' || screen === 'personal' || screen === 'schedule' && me?.role === 'staff') {
 				await preparePublishedSchedule(current);
+				if (current() && screen === 'personal') await Promise.all([renderOwnTimeOff(current), renderShiftSwaps(false, current)]);
 			} else if (screen === 'schedule' && me?.role === 'admin') renderSchedule();
 			if (me && ['home', 'tasks'].includes(screen) && (homeDailyStale || Date.now() - homeDailyRefreshedAt >= 60000)) {
 				await refreshHomeDaily();
@@ -316,6 +320,10 @@ async function applyPortalRoute(transition) {
 		if (view === 'schedule' && page === 'draft') await ensureScheduleEditor();
 		if (view === 'schedule' && page === 'periods') await renderPeriodDirectory();
 		if (view === 'schedule' && page === 'requests') await renderManagerPreferences(() => visit === routeVisit && epoch === sessionEpoch);
+		if (view === 'schedule' && page === 'time-off') {
+			const current = () => visit === routeVisit && epoch === sessionEpoch;
+			await Promise.all([renderTimeOffQueue(current), renderShiftSwaps(true, current)]);
+		}
 		if (view === 'schedule' && page === 'settings') await loadPeriodExceptions();
 		if (view === 'employees') await loadRegistrationRequests();
 		if (visit === routeVisit && epoch === sessionEpoch) document.dispatchEvent(new Event('portal:view-' + view));
@@ -557,7 +565,7 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 	if (schedules) {
 		const pages = route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()) ? [
 			['admin/schedule/periods', 'Периоды'], ['admin/schedule/requests', 'Пожелания'],
-			['admin/schedule', 'Черновик'], ...(me?.role === 'admin' ? [['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История']] : []),
+			['admin/schedule', 'Черновик'], ...(me?.role === 'admin' ? [['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История'], ['admin/schedule/time-off', 'Отгулы']] : []),
 		] : [
 			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Команда'], ['home/preferences', 'Пожелания'],
 			...(delegatedScheduleAccess() ? [['admin/schedule/periods', 'Составление графика']] : []),
