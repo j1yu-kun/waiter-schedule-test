@@ -24,6 +24,10 @@
 				<details id="notificationCenter">
 					<summary aria-label="Уведомления"><svg class="ds-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 8-3 7-3 9h18c0-2-3-1-3-9m-8 12a2 2 0 0 0 4 0"/></svg><span id="notificationCount" class="count-badge" hidden></span></summary>
 					<section class="card notification-panel" aria-label="Центр уведомлений">
+						<div class="ds-segments" role="group" aria-label="Список уведомлений">
+							<button id="newNotifications" class="secondary" type="button" aria-pressed="true">Новые</button>
+							<button id="historyNotifications" class="secondary" type="button" aria-pressed="false">История</button>
+						</div>
 						<button id="readNotifications" class="secondary" type="button">Прочитать все</button>
 						<p id="notificationStatus" role="status"></p>
 						<ul id="notificationItems"></ul>
@@ -273,12 +277,15 @@
 								<p id="myScheduleLegend" class="hint" hidden>
 									У — утро · В — вечер · Д — день · У/В — полный день · — выходной
 								</p>
-								<details id="myTimeOff" hidden>
+							</section>
+							<section id="myShiftRequests" class="card shift-requests" hidden>
+								<button id="refreshMyShiftRequests" class="secondary" type="button">Обновить заявки</button>
+								<details id="myTimeOff" open>
 									<summary>Мои заявки на отгул</summary>
 									<p id="myTimeOffStatus" role="status"></p>
 									<ul id="myTimeOffList"></ul>
 								</details>
-								<details id="myShiftSwaps">
+								<details id="myShiftSwaps" open>
 									<summary>Замены смен</summary>
 									<p id="myShiftSwapStatus" role="status"></p>
 									<ul id="myShiftSwapList"></ul>
@@ -529,7 +536,7 @@
 								<p id="collectionMetrics" role="status" hidden></p>
 								<div id="managerPreferences" aria-live="polite"></div>
 						</section>
-						<section class="card" id="timeOffQueue" hidden>
+						<section class="card shift-requests" id="timeOffQueue" hidden>
 							<h2>Заявки на отгул</h2>
 							<p id="timeOffQueueStatus" role="status"></p>
 							<ul id="timeOffQueueList"></ul>

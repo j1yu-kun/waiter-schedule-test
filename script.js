@@ -314,6 +314,10 @@ function renderAvailability() {
 	});
 }
 /* Общий рендер таблицы для опубликованного графика и редактируемого черновика. */
+function scheduleName(name) {
+	return name?.trim().split(/\s+/).slice(0, 2).join(' ') || '';
+}
+
 function table(rows, editable = false, staffing = null, operations = null) {
 	const shiftNames = new Map((operations?.shifts ?? branchScheduling.legacy).map(shift => [shift.id, shift]));
 	const department = period()?.department_id;
@@ -344,7 +348,7 @@ function table(rows, editable = false, staffing = null, operations = null) {
 		employees: people.map((p) => {
 				const assignments = assignedByPerson.get(p.id);
 				return renderTemplate('tpl-table-tr', {
-					name: esc(p.name),
+					name: esc(scheduleName(p.name)),
 					days: dates
 						.map((d) => {
 							let x = assignments?.get(d),
@@ -668,6 +672,9 @@ async function renderPeriodDirectory() {
 		status.dataset.period = p.id;
 		row.append(title, subtitle, status);
 		if (!p.lifecycleState && scheduleLifecycle.open(p)) row.append(' · Сбор пожеланий открыт');
+		if (p.collection_deadline && !scheduleLifecycle.open(p)) {
+			row.append(' ', portalLink('admin/schedule/requests/' + p.id, 'Посмотреть пожелания'));
+		}
 		links.append(row);
 	}
 	const create = portalLink('admin/schedule/periods/create', 'Создать период');
@@ -1168,6 +1175,62 @@ function scheduleShift(version, code) {
 const timeOffLabels = { pending: 'Ожидает решения менеджера', cancelled: 'Отменена',
 	approved: 'Согласована', rejected: 'Отклонена', removed: 'Административное снятие' };
 
+let shiftRequestBadge = null;
+
+function appendShiftRequestCount(anchor) {
+	anchor.querySelector('.shift-request-count')?.remove();
+	if (!shiftRequestBadge?.count || shiftRequestBadge.branch !== activeBranch || shiftRequestBadge.user !== me?.id) return;
+	const badge = document.createElement('span');
+	badge.className = 'count-badge shift-request-count';
+	badge.textContent = shiftRequestBadge.count;
+	badge.setAttribute('aria-label', 'Требуют внимания: ' + shiftRequestBadge.count);
+	anchor.append(badge);
+}
+
+async function shiftRequestAction(current) {
+	const [timeOff, swaps] = await Promise.all([
+		scheduleLifecycle.request('shift_time_off_requests'), scheduleLifecycle.request('shift_swap_requests'),
+	]);
+	if (!current()) return null;
+	const manager = me.role === 'admin';
+	const count = (manager ? (timeOff ?? []).filter(row => row.state === 'pending').length : 0) +
+		(swaps ?? []).filter(row => row.state === 'pending' && (manager ? row.owner_agrees && row.candidates?.length : row.can_respond && row.response == null)).length;
+	shiftRequestBadge = { user: me.id, branch: activeBranch, count };
+	for (const tab of document.querySelectorAll('.shift-requests-tab')) appendShiftRequestCount(tab);
+	return count ? [manager ? 'admin/schedule/time-off' : 'home/schedule/requests', 'Заявки на смены', 'Требуют внимания: ' + count] : null;
+}
+
+function renderShiftRequestList(list, items) {
+	const active = items.filter(item => item.dataset.pending === 'true');
+	const history = items.filter(item => item.dataset.pending !== 'true');
+	list.replaceChildren(...active);
+	if (!history.length) return;
+	const group = document.createElement('li'), details = document.createElement('details');
+	const summary = document.createElement('summary'), rows = document.createElement('ul');
+	summary.textContent = 'История · ' + history.length;
+	rows.append(...history);
+	details.append(summary, rows);
+	group.append(details);
+	list.append(group);
+}
+
+function focusShiftRequest(route) {
+	const id = route.match(/\/([\da-f-]{36})$/)?.[1];
+	if (!id) return;
+	const queue = $(route.startsWith('admin/') ? '#timeOffQueue' : '#myShiftRequests');
+	const item = queue.querySelector(`[data-shift-request="${id}"]`);
+	if (!item) {
+		notice('Заявка недоступна. Проверьте список заявок на смены.');
+		return;
+	}
+	for (let parent = item.parentElement; parent; parent = parent.parentElement) {
+		if (parent.tagName === 'DETAILS') parent.open = true;
+	}
+	item.classList.add('shift-request-target');
+	item.tabIndex = -1;
+	item.focus();
+}
+
 function timeOffCaption(row) {
 	const version = versions.find(value => value.id === row.version_id);
 	const name = scheduleShift(version, row.shift).name;
@@ -1198,7 +1261,10 @@ async function renderShiftSwaps(manager, current) {
 		button.disabled = true;
 		try {
 			await action();
-			if (refresh && current()) await renderShiftSwaps(manager, current);
+			if (refresh && current()) {
+				await renderShiftSwaps(manager, current);
+				void shiftRequestAction(current).catch(() => {});
+			}
 		} catch (error) {
 			if (current()) status.textContent = error.message || 'Не удалось сохранить действие.';
 		} finally { button.disabled = false; }
@@ -1217,10 +1283,17 @@ async function renderShiftSwaps(manager, current) {
 		const rows = await scheduleLifecycle.request('shift_swap_requests') || [];
 		if (!current()) return;
 		status.textContent = rows.length ? '' : 'Заявок на замену пока нет.';
+		const items = [];
 		for (const row of rows) {
 			const item = document.createElement('li'), caption = document.createElement('p');
+			item.dataset.shiftRequest = row.id;
+			item.dataset.pending = String(row.state === 'pending');
 			const name = scheduleShift(versions.find(v => v.id === row.version_id), row.shift).name;
-			caption.textContent = `${label(row.day)} · ${visibleSwapShift(name)} · ${row.owner} → ${row.target || 'открытый поиск'} · ${actions[row.state]}`;
+			const state = row.state === 'pending' && (!row.owner_agrees || manager && row.target && !row.candidates?.length) ? 'Ожидает ответа сотрудника' :
+				row.state === 'pending' && manager && !row.candidates?.length ? 'Ожидает откликов' :
+				row.state === 'pending' && !manager && row.response !== true ? 'Ожидает ответа или решения менеджера' : actions[row.state];
+			const direction = manager ? '' : row.can_cancel ? 'Исходящая · ' : row.can_respond ? 'Входящая · ' : '';
+			caption.textContent = `${direction}${label(row.day)} · ${visibleSwapShift(name)} · ${scheduleName(row.owner)} → ${scheduleName(row.target) || 'открытый поиск'} · ${state}`;
 			item.append(caption);
 			if (row.state === 'pending' && manager && row.owner_agrees && row.candidates?.length) {
 				const field = document.createElement('label'), candidates = document.createElement('select');
@@ -1233,12 +1306,18 @@ async function renderShiftSwaps(manager, current) {
 					queuePortalSync();
 				}));
 			} else if (row.state === 'pending' && !manager && row.can_respond) {
-				if (row.response !== true) item.append(actionButton('Принять замену', () =>
-					scheduleLifecycle.request('respond_shift_swap', { p_request: row.id, p_accept: true })));
+				const controls = document.createElement('div');
+				controls.className = 'shift-request-controls';
+				if (row.response !== true) {
+					const accept = actionButton('Принять', () => scheduleLifecycle.request('respond_shift_swap', { p_request: row.id, p_accept: true }));
+					accept.className = 'shift-request-accept';
+					controls.append(accept);
+				}
 				else caption.append(' · Вы согласились');
-				if (row.response !== false) item.append(actionButton('Отклонить замену', () =>
+				if (row.response !== false) controls.append(actionButton('Отклонить', () =>
 					scheduleLifecycle.request('respond_shift_swap', { p_request: row.id, p_accept: false })));
 				else caption.append(' · Вы отклонили');
+				item.append(controls);
 			}
 			if (['pending', 'stale'].includes(row.state) && (manager || row.can_cancel)) {
 				item.append(actionButton('Закрыть заявку на замену', async () => {
@@ -1246,8 +1325,9 @@ async function renderShiftSwaps(manager, current) {
 						await scheduleLifecycle.request('finish_shift_swap', { p_request: row.id, p_member: null });
 				}));
 			}
-			list.append(item);
+			items.push(item);
 		}
+		renderShiftRequestList(list, items);
 	} catch {
 		if (current()) status.textContent = 'Не удалось загрузить заявки на замену.';
 	}
@@ -1273,10 +1353,12 @@ const visibleSwapShift = name => /^s-[\da-f]{32}$/i.test(name) ? 'Смена и�
 
 function renderShiftSwapForm(own, heading) {
 	const owner = me.id, epoch = sessionEpoch;
-	const panel = document.createElement('details'), summary = document.createElement('summary');
+	const panel = document.createElement('section'), trigger = document.createElement('button');
 	const form = document.createElement('form'), field = document.createElement('label'), candidates = document.createElement('select');
 	const status = document.createElement('p'), submit = document.createElement('button');
-	summary.textContent = 'Найти замену';
+	trigger.type = 'button';
+	trigger.textContent = 'Найти замену';
+	trigger.setAttribute('aria-expanded', 'false');
 	field.append('Кому отправить запрос ', candidates);
 	form.className = 'stack';
 	form.hidden = true;
@@ -1284,11 +1366,16 @@ function renderShiftSwapForm(own, heading) {
 	submit.textContent = 'Отправить запрос на замену';
 	status.setAttribute('role','status');
 	form.append(field,submit);
-	panel.append(summary,status,form);
+	panel.append(trigger,status,form);
 	heading.parentElement.append(panel);
 	const current = () => epoch === sessionEpoch && panel.isConnected;
-	panel.ontoggle = async () => {
-		if (!panel.open || !form.hidden) return;
+	trigger.onclick = async () => {
+		if (!form.hidden) {
+			form.hidden = true;
+			trigger.setAttribute('aria-expanded', 'false');
+			return;
+		}
+		trigger.disabled = true;
 		status.textContent = 'Загружаем список сотрудников…';
 		try {
 			const rows = await scheduleLifecycle.request('shift_swap_candidates',{ p_version:own.version_id,p_day:own.day }) || [];
@@ -1296,7 +1383,10 @@ function renderShiftSwapForm(own, heading) {
 			candidates.replaceChildren(new Option('Открытый поиск',''), ...rows.map(person => new Option(person.name,person.id)));
 			status.textContent = '';
 			form.hidden = false;
+			trigger.setAttribute('aria-expanded', 'true');
+			candidates.focus();
 		} catch { if (current()) status.textContent = 'Не удалось загрузить список сотрудников.'; }
+		finally { trigger.disabled = false; }
 	};
 	form.onsubmit = async event => {
 		event.preventDefault();
@@ -1306,7 +1396,8 @@ function renderShiftSwapForm(own, heading) {
 			await sendShiftSwap(own.version_id,own.day,owner,candidates.value || null);
 			if (!current()) return;
 			form.remove();
-			status.textContent = 'Запрос на замену отправлен. Статус доступен в личном графике.';
+			trigger.remove();
+			status.replaceChildren('Запрос на замену отправлен. ', portalLink('home/schedule/requests', 'Открыть заявки'));
 		} catch (error) {
 			if (current()) status.textContent = error.message || 'Не удалось отправить запрос.';
 		} finally { submit.disabled = false; }
@@ -1315,14 +1406,17 @@ function renderShiftSwapForm(own, heading) {
 
 async function renderOwnTimeOff(current) {
 	const panel = $('#myTimeOff'), status = $('#myTimeOffStatus'), list = $('#myTimeOffList');
-	panel.hidden = true;
+	panel.hidden = false;
 	status.textContent = '';
 	list.replaceChildren();
 	try {
 		const rows = await scheduleLifecycle.request('shift_time_off_requests');
-		if (!current() || !rows.length) return;
-		list.replaceChildren(...rows.map(row => {
+		if (!current()) return;
+		status.textContent = rows.length ? '' : 'Заявок на отгул пока нет.';
+		renderShiftRequestList(list, rows.map(row => {
 			const item = document.createElement('li');
+			item.dataset.shiftRequest = row.id;
+			item.dataset.pending = String(row.state === 'pending');
 			const caption = document.createElement('p');
 			caption.textContent = timeOffCaption(row);
 			item.append(caption);
@@ -1336,7 +1430,10 @@ async function renderOwnTimeOff(current) {
 					button.disabled = true;
 					try {
 						await scheduleLifecycle.request('cancel_shift_time_off', { p_request: row.id });
-						if (current()) await renderOwnTimeOff(current);
+						if (current()) {
+							await renderOwnTimeOff(current);
+							void shiftRequestAction(current).catch(() => {});
+						}
 					} catch (error) {
 						if (current()) status.textContent = error.message || 'Не удалось отменить заявку. Повторите попытку.';
 					} finally {
@@ -1351,7 +1448,7 @@ async function renderOwnTimeOff(current) {
 	} catch {
 		if (!current()) return;
 		panel.hidden = false;
-		status.textContent = 'Не удалось загрузить заявки. Обновите страницу.';
+		status.textContent = 'Не удалось загрузить отгулы. Нажмите «Обновить заявки».';
 	}
 }
 
@@ -1365,16 +1462,20 @@ async function renderTimeOffQueue(current) {
 		const rows = await scheduleLifecycle.request('shift_time_off_requests');
 		if (!current()) return;
 		status.textContent = rows.length ? '' : 'Заявок на отгул пока нет.';
-		list.replaceChildren(...rows.map(row => {
+		renderShiftRequestList(list, rows.map(row => {
 			const item = document.createElement('li');
-			item.textContent = row.employee_name + ' · ' + timeOffCaption(row);
+			item.dataset.shiftRequest = row.id;
+			item.dataset.pending = String(row.state === 'pending');
+			item.textContent = scheduleName(row.employee_name) + ' · ' + timeOffCaption(row);
 			if (row.state === 'pending') {
 				const actions = document.createElement('div');
+				actions.className = 'shift-request-controls';
 				for (const approve of [true, false]) {
 					const button = document.createElement('button');
 					button.type = 'button';
-					button.className = 'secondary';
-					button.textContent = approve ? 'Согласовать отгул' : 'Отклонить отгул';
+					button.className = approve ? 'shift-request-accept' : 'secondary';
+					button.textContent = approve ? 'Согласовать' : 'Отклонить';
+					button.setAttribute('aria-label', button.textContent + ' отгул');
 					button.onclick = async () => {
 						if (!current() || button.disabled || !confirm(approve ? 'Согласовать отгул и изменить график?' : 'Отклонить заявку на отгул?')) return;
 						const buttons = actions.querySelectorAll('button');
@@ -1387,6 +1488,7 @@ async function renderTimeOffQueue(current) {
 								queuePortalSync();
 							}
 							await renderTimeOffQueue(current);
+							void shiftRequestAction(current).catch(() => {});
 						} catch (error) {
 							if (current()) status.textContent = error.message || 'Не удалось подтвердить решение.';
 						} finally {
@@ -1410,6 +1512,7 @@ async function renderShiftTimeOff(own, heading) {
 	const panel = document.createElement('section');
 	const status = document.createElement('p');
 	status.setAttribute('role', 'status');
+	status.dataset.timeOffStatus = '';
 	const action = document.createElement('button');
 	action.type = 'button';
 	action.className = 'secondary';
@@ -1607,13 +1710,14 @@ let chosen =
 						const x = mineByDay.get(d);
 						const shift = scheduleShift(latest, x?.shift);
 						let isPast = d < today;
+						const actionable = x && d >= (workingOperatingDay ?? today);
 						let isToday = d === today;
 						let isNext = !!x && next?.day === d;
 						let marker = isToday ? 'Сегодня' : isNext ? 'Ближайшая' : '';
 						return renderTemplate('tpl-render-schedule-div', {
-							tileTag: x ? 'button' : 'div',
-							action: x ? 'Открыть смену ' : '',
-							buttonAttributes: x ? 'type="button" data-shift-day="' + d + '"' : '',
+							tileTag: actionable ? 'button' : 'div',
+							action: actionable ? 'Открыть смену ' : '',
+							buttonAttributes: actionable ? 'type="button" data-shift-day="' + d + '"' : '',
 							hasShift: x ? 'has-shift' : '',
 							isPast: isPast ? 'is-past' : '',
 							isToday: isToday ? 'is-today' : '',
@@ -3094,7 +3198,9 @@ async function renderWorkActions(daily = dailyScheduleReader()) {
 			]);
 			if (day && !active) actions.push(['admin/schedule/periods/create', 'Создать период', 'Для операционного дня ' + label(day)]);
 		}
+		const requestAction = await shiftRequestAction(() => token === workActionsRequest && epoch === sessionEpoch).catch(() => null);
 		if (token !== workActionsRequest || epoch !== sessionEpoch) return;
+		if (requestAction) actions.unshift(requestAction);
 		list.replaceChildren(...actions.map(([route, title, note]) => {
 			const item = document.createElement('li');
 			const description = document.createElement('p');
@@ -3372,7 +3478,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 			if (!current()) return;
 			if (latest[0]?.id !== version.id) throw Error('График изменился. Обновите страницу.');
 
-			const names = new Map(profiles.map(person => [person.id, person.name]));
+			const names = new Map(profiles.map(person => [person.id, scheduleName(person.name)]));
 			const planned = roster.filter(row => names.has(row.user_id));
 			const snapshot = version.service_snapshot;
 			const shifts = snapshot?.shifts ?? branchScheduling.legacy;
@@ -3391,9 +3497,8 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 
 			const count = new Set(planned.map(row => row.user_id)).size;
 			const shiftsById = new Map(shifts.map(shift => [shift.id, shift]));
-			const groups = staff ? intervals.map(interval => ({ name: interval.name,
-				members: planned.filter(row => shiftsById.get(row.shift)?.intervals.includes(interval.id)) })) :
-				shifts.map(shift => ({ name: shift.name, members: planned.filter(row => row.shift === shift.id) }));
+			const groups = intervals.map(interval => ({ id: interval.id, name: interval.name,
+				members: planned.filter(row => shiftsById.get(row.shift)?.intervals.includes(interval.id)) }));
 			const unmapped = planned.filter(row => !groups.some(group => group.members.includes(row)));
 			if (unmapped.length) groups.push({ name: 'Другие смены', members: unmapped });
 			content.innerHTML = count ? '<p data-team-count>Запланировано сотрудников: ' + count + '</p><div class="workday-groups">' +
@@ -3401,8 +3506,7 @@ async function loadTasks({ daily = dailyScheduleReader() } = {}) {
 					heading: esc(group.name) + ' · ' + new Set(group.members.map(row => row.user_id)).size,
 					employees: group.members.map(person => renderTemplate('tpl-full-shift-block-li', {
 						name: esc(names.get(person.user_id)),
-						zone: staff ? '' : esc([...new Set((shiftsById.get(person.shift)?.intervals ?? [])
-							.map(interval => zoneSummary(person, interval)).filter(Boolean))].join(' · ')),
+						zone: staff ? '' : esc(zoneSummary(person, group.id)),
 					})).join(''),
 				})).join('') + '</div>' : 'На этот операционный день смен нет.';
 			if (!staff) return;
