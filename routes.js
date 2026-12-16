@@ -46,7 +46,7 @@ const schedulePages = {
 	'admin/schedule/periods/create': ['create', 'Создать период'],
 	'admin/schedule/periods/settings': ['settings', 'Потребность в сотрудниках'],
 	'admin/schedule/requests': ['requests', 'Пожелания'],
-	'admin/schedule/time-off': ['time-off', 'Отгулы'],
+	'admin/schedule/time-off': ['time-off', 'Заявки на смены'],
 	'admin/schedule': ['draft', 'Черновик'],
 	'admin/schedule/published': ['published', 'Опубликованный график'],
 	'admin/schedule/history': ['history', 'История'],
@@ -54,7 +54,8 @@ const schedulePages = {
 
 function schedulePage(route = portalRoute()) {
 	return schedulePages[route]?.[0] ??
-		(/^admin\/schedule\/periods\/create\/[\da-f-]{36}$/.test(route) ? 'create' :
+		(/^admin\/schedule\/time-off\/[\da-f-]{36}$/.test(route) ? 'time-off' :
+			/^admin\/schedule\/periods\/create\/[\da-f-]{36}$/.test(route) ? 'create' :
 			/^admin\/schedule\/requests\/\d+$/.test(route) ? 'requests' :
 			/^admin\/schedule\/draft\/\d+$/.test(route) ? 'draft' :
 			route === 'home/schedule' ? 'published' : '');
@@ -171,6 +172,7 @@ async function applyPortalRoute(transition) {
 	const page = schedulePage(route);
 	const calendarView = ['published', 'history'].includes(page);
 	const personalView = /^home\/schedule\/personal(?:\/(?:period|\d{4}-\d{2}-\d{2})\/\d+)?$/.test(route);
+	const staffRequests = me?.role === 'staff' && portalModule('schedule') && /^home\/schedule\/requests(?:\/[\da-f-]{36})?$/.test(route);
 	const preferenceView = /^home\/preferences(?:\/\d+)?$/.test(route);
 	const requested = calendarView ? '' : route.startsWith('admin/') ? route.split('/')[1] : '';
 	const view = requested && allowed.includes(requested) &&
@@ -195,9 +197,11 @@ async function applyPortalRoute(transition) {
 	$('#dashboard').dataset.screen =
 		portalModule('schedule') && calendarView && (me?.role === 'admin' || route === 'home/schedule') ? 'schedule' :
 		portalModule('schedule') && me?.role === 'staff' && personalView ? /\/\d{4}-\d{2}-\d{2}\//.test(route) ? 'shift' : 'personal' :
+		staffRequests ? 'requests' :
 		portalModule('schedule') && me?.role === 'staff' && preferenceView ? 'preferences' :
 		route === 'home/tasks' && portalModule('tasks') ? 'tasks' : 'home';
 	const screen = $('#dashboard').dataset.screen;
+	$('#myShiftRequests').hidden = !staffRequests;
 	$('#calendarPeriodField').hidden = me?.role !== 'admin';
 	$('#publishedPeriodField').hidden = me?.role !== 'staff';
 	$('#versionLabel').hidden = page !== 'history' || me?.role !== 'admin' || !$('#versionSelect').options.length;
@@ -301,8 +305,19 @@ async function applyPortalRoute(transition) {
 			}
 			if (screen === 'shift' || screen === 'personal' || screen === 'schedule' && me?.role === 'staff') {
 				await preparePublishedSchedule(current);
-				if (current() && screen === 'personal') await Promise.all([renderOwnTimeOff(current), renderShiftSwaps(false, current)]);
 			} else if (screen === 'schedule' && me?.role === 'admin') renderSchedule();
+			if (staffRequests) {
+				const refresh = $('#refreshMyShiftRequests');
+				const load = async () => {
+					refresh.disabled = true;
+					try {
+						await Promise.all([renderOwnTimeOff(current), renderShiftSwaps(false, current)]);
+						if (current()) focusShiftRequest(route);
+					} finally { if (current()) refresh.disabled = false; }
+				};
+				refresh.onclick = load;
+				await load();
+			}
 			if (me && ['home', 'tasks'].includes(screen) && (homeDailyStale || Date.now() - homeDailyRefreshedAt >= 60000)) {
 				await refreshHomeDaily();
 			}
@@ -323,6 +338,7 @@ async function applyPortalRoute(transition) {
 		if (view === 'schedule' && page === 'time-off') {
 			const current = () => visit === routeVisit && epoch === sessionEpoch;
 			await Promise.all([renderTimeOffQueue(current), renderShiftSwaps(true, current)]);
+			if (current()) focusShiftRequest(route);
 		}
 		if (view === 'schedule' && page === 'settings') await loadPeriodExceptions();
 		if (view === 'employees') await loadRegistrationRequests();
@@ -491,7 +507,7 @@ function activePortalNavigationPath(route, management, managementRoute, view) {
 		return managementRoute;
 	}
 	if (route === 'home/schedule') return me?.role === 'admin' ? 'admin/schedule' : 'home/schedule/personal';
-	if (route.startsWith('home/schedule/personal/')) return 'home/schedule/personal';
+	if (route.startsWith('home/schedule/personal/') || route.startsWith('home/schedule/requests')) return 'home/schedule/personal';
 	if (route.startsWith('admin/schedule/')) return 'admin/schedule';
 	return route || 'home';
 }
@@ -564,19 +580,25 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 		route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()));
 	if (schedules) {
 		const pages = route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()) ? [
-			['admin/schedule/periods', 'Периоды'], ['admin/schedule/requests', 'Пожелания'],
-			['admin/schedule', 'Черновик'], ...(me?.role === 'admin' ? [['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История'], ['admin/schedule/time-off', 'Отгулы']] : []),
+			['admin/schedule/periods', 'Периоды'], ...(periods.some(p => scheduleLifecycle.open(p)) ? [['admin/schedule/requests', 'Пожелания']] : []),
+			['admin/schedule', 'Черновик'], ...(me?.role === 'admin' ? [['admin/schedule/published', 'Опубликованный'], ['admin/schedule/history', 'История'], ['admin/schedule/time-off', 'Заявки на смены']] : []),
 		] : [
-			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Команда'], ['home/preferences', 'Пожелания'],
+			['home/schedule/personal', 'Мой график'], ['home/schedule', 'Общий график'], ['home/schedule/requests', 'Заявки'],
+			...(periods.some(p => scheduleLifecycle.open(p)) ? [['home/preferences', 'Пожелания']] : []),
 			...(delegatedScheduleAccess() ? [['admin/schedule/periods', 'Составление графика']] : []),
 		];
 		tabs.hidden = false;
 		tabs.replaceChildren(...pages.map(([path, label]) => {
 			const anchor = portalLink(path, label);
+			if (path === 'home/schedule/requests' || path === 'admin/schedule/time-off') {
+				anchor.classList.add('shift-requests-tab');
+				appendShiftRequestCount(anchor);
+			}
+			if (path === 'home/schedule') anchor.classList.add('team-schedule-tab');
 			if (route === path || path === 'home/preferences' && route.startsWith(path + '/') || path === 'admin/schedule/periods' && route.startsWith(path + '/') ||
 				path === 'admin/schedule/requests' && page === 'requests' || path === 'admin/schedule' && page === 'draft' ||
 				path === 'admin/schedule/published' && route === 'home/schedule' ||
-				path === 'home/schedule/personal' && route.startsWith(path + '/')) anchor.setAttribute('aria-current', 'page');
+				(path === 'home/schedule/personal' || anchor.classList.contains('shift-requests-tab')) && route.startsWith(path + '/')) anchor.setAttribute('aria-current', 'page');
 			return anchor;
 		}));
 	}
@@ -585,7 +607,8 @@ function renderPortalNavigation({ management, managementRoute, view, allowed, re
 		title.textContent = route.startsWith('admin/schedule') && (me?.role === 'admin' || delegatedScheduleAccess()) && page
 			? Object.values(schedulePages).find(item => item[0] === page)?.[1]
 			: route.startsWith('home/preferences') ? 'Пожелания'
-			: route === 'home/schedule' ? 'Командный график'
+			: route === 'home/schedule' ? 'Общий график'
+			: route.startsWith('home/schedule/requests') ? 'Заявки на смены'
 			: (route === 'home/schedule/personal' || route.startsWith('home/schedule/personal/period/')) && portalModule('schedule') ? 'Мой график'
 			: route.startsWith('home/schedule/personal/') && portalModule('schedule') ? 'Детали смены'
 			: (!route || route === 'home') && me?.role === 'staff' ? me.name

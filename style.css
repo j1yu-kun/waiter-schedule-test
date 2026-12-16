@@ -1762,7 +1762,7 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 #portalScreenTitle { margin: 4px 0 14px; }
 .portal-shell #app > .hero, .portal-shell #app > .main-tabs, .portal-shell .admin-tabs { display: none; }
 .portal-shell #app:not([hidden]), .portal-shell .dashboard-grid { display: block; }
-.portal-shell .dashboard-left { display: grid; gap: var(--ds-space-3); }
+.portal-shell .dashboard-left { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ds-space-3); }
 .portal-shell #dashboard:not([data-screen='schedule']) #schedule,
 .portal-shell #dashboard:not([data-screen='personal']) #myShiftsCard,
 .portal-shell #dashboard:not([data-screen='shift']) #shiftDetails,
@@ -1822,8 +1822,8 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 #periodDirectoryContent > a { display: inline-block; padding-block: var(--ds-space-2); }
 #managerPreferences > details { padding-block: var(--ds-space-2); border-block-end: 1px solid var(--ds-border); }
 #workingSchedulePicker { align-items: flex-start; flex-wrap: wrap; }
-#workingSchedulePicker label { min-width: min(100%, 260px); margin: 0; }
-#workingSchedulePicker select { max-width: 100%; }
+#workingSchedulePicker label { flex: 0 1 260px; min-width: 0; max-width: 100%; margin: 0; overflow: hidden; }
+#workingSchedulePicker select, .admin-period-bar select { width: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .schedule-scroll tbody th[scope='row'] {
 	position: sticky; inset-inline-start: 0; z-index: 1; text-align: start;
 	background: var(--ds-surface); overflow-wrap: anywhere;
@@ -1832,6 +1832,24 @@ body[data-modules]:not([data-modules~="zones"]) :is(#zoneSettings,#panel-zones,#
 .schedule-scroll .schedule-today { background: var(--ds-accent-soft, #dfe9db); }
 button.personal-day:hover { border-color: var(--ds-accent); }
 #portalScheduleTabs { flex-wrap: wrap; }
+#portalScheduleTabs .team-schedule-tab,
+#portalScheduleTabs .shift-requests-tab { font-weight: 700; }
+#portalScheduleTabs .shift-requests-tab { border: 1px solid var(--ds-border); }
+#notificationCount, .shift-request-count { background: #b4232f; color: #fff; }
+.shift-request-count { margin-inline-start: 6px; }
+.notification-panel .ds-segments { display: flex; gap: 8px; margin-block-end: 8px; }
+.notification-panel [aria-pressed='true'] { background: var(--ds-tint); font-weight: 700; }
+.ds-notification-row[data-unread='true'] { background: var(--ds-tint); }
+.ds-notification-row[data-unread='true'] button { font-weight: 700; }
+.shift-requests ul { list-style: none; padding-inline-start: 0; }
+.shift-requests li[data-shift-request] { padding: 10px; margin-block: 6px; overflow-wrap: anywhere; }
+.shift-requests li[data-pending='true'] { border-inline-start: 3px solid var(--ds-accent); background: var(--ds-tint); }
+.shift-requests li.shift-request-target { outline: 2px solid var(--ds-accent); outline-offset: 2px; scroll-margin-block: 5rem; }
+.shift-request-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shift-request-controls button { min-height: 44px; }
+.shift-request-controls .shift-request-accept { background: #23663d; border-color: #23663d; color: #fff; }
+#shiftDetails > section + section { margin-block-start: var(--ds-space-3); }
+#workingSchedulePicker select, .admin-period-bar select, #portalScheduleTabs { min-width: 0; max-width: 100%; }
 @media (min-width: 1024px) {
 	.portal-shell #dashboard[data-screen='home'] .dashboard-left { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
 	#myWorkday { grid-column: 1 / -1; }
