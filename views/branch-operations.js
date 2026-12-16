@@ -485,7 +485,7 @@
 			else remember();
 			status.textContent = 'Настройки филиала сохранены.';
 			reload.hidden = true;
-			if (draftDirty || draftExists) renderDraft();
+			if (hasEditableDraftGrid()) renderDraft();
 		} catch (error) {
 			reload.hidden = false;
 			status.textContent = error.code === '40001' ? 'Настройки изменены в другом окне. Черновик сохранён.' :

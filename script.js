@@ -52,8 +52,7 @@ let db,
 	dates = [],
 	versions = [],
 	archiveRows = [],
-	draftDirty = false,
-	draftExists = false;
+	draftDirty = false;
 let toastTimer;
 const notice = (s) => {
 	const el = $('#status');
@@ -437,7 +436,7 @@ function renderDraft() {
 						});
 					draftDirty = true;
 					editorButtons();
-					storeLocalDraft();
+					if (!storeLocalDraft()) notice('Правки остались в открытом редакторе. Сохранить копию не удалось, поэтому пока не обновляйте вкладку.');
 					renderDraft();
 				}),
 		);
@@ -794,7 +793,7 @@ async function ensureScheduleEditor(replaceLocal = false) {
 		]);
 		if (!current()) return;
 		if (replaceLocal) {
-			if (!saved || !available || previous !== JSON.stringify([draft, draftInputs]) || !canEditSchedulePeriod(period()))
+			if (!available || previous !== JSON.stringify([draft, draftInputs]) || !canEditSchedulePeriod(period()))
 				throw Error('Не удалось заменить черновик. Локальные изменения сохранены.');
 			discardLocalDraft();
 			draftDirty = false;
@@ -804,21 +803,33 @@ async function ensureScheduleEditor(replaceLocal = false) {
 		if (available?.revision != null) p.preferences_revision = available.revision;
 		periodPlanning = { id: p.id, days: periodRules?.settings?.days };
 		editorPeriod = p.id;
+		const published = latestScheduleVersion(p.id);
+		const manual = startsWithManualGrid(p);
 		if (!draftDirty) {
 			draft = saved?.rows.filter(row => profiles.some(person => person.id === row.user_id && person.role === 'staff')) || [];
-			const manual = !saved && p.collection_deadline && p.collection_opened_at === null;
-			draftExists = Boolean(saved || manual);
 			generatedPeriodSettings = saved?.period_settings_revision == null ? undefined : { id: p.id, revision: saved.period_settings_revision };
-			if (manual) {
+			if (!p.collection_deadline) {
+				draftInputs = { revision: saved?.workflow_revision ?? null };
+				draftBaseVersion = saved ? saved.base_version ?? null : published;
+				generatedPeriodSettings = { id: p.id, revision: saved?.period_settings_revision ?? periodRules?.revision ?? null };
+			} else if (manual) {
 				draftInputs = { revision: null, preferences: available.revision, branch: config?.revision ?? null };
 				generatedPeriodSettings = { id: p.id, revision: periodRules?.revision ?? null };
 				draftBaseVersion = null;
 			} else if (saved?.workflow_revision != null) {
 				draftInputs = { revision: saved.workflow_revision, preferences: saved.preferences_revision, branch: saved.branch_revision };
 				draftBaseVersion = saved.base_version;
+			} else {
+				draftInputs = undefined;
+				draftBaseVersion = published;
 			}
 		}
-		if (draftExists) renderDraft();
+		if (saved || draftDirty || manual) renderDraft();
+		else {
+			$('#draftGrid').replaceChildren();
+			$('#draftInfo').replaceChildren();
+			$('#draftEditHint').hidden = true;
+		}
 		return true;
 	} catch (error) {
 		if (!current()) return;
@@ -839,11 +850,36 @@ $('#retryDraftLoad').onclick = run(async () => {
 	else if (draftLoadFailure === 'editor') await ensureScheduleEditor();
 });
 
+function latestScheduleVersion(id = period()?.id) {
+	return versions.find(version => version.period_id === id)?.id ?? null;
+}
+
+function startsWithManualGrid(p) {
+	return !workflowDraft && latestScheduleVersion(p.id) === null && p.collection_deadline && p.collection_opened_at === null;
+}
+
+function hasEditableDraftGrid() {
+	const p = period();
+	return p && (workflowDraft || draftDirty || editorPeriod === p.id && startsWithManualGrid(p));
+}
+
+function localDraftConflict() {
+	if (!draftDirty || editorPeriod !== period()?.id) return '';
+	if (draftBaseVersion !== latestScheduleVersion()) return 'Появилась новая публикация графика.';
+	if (workflowDraft && !draftInputs) return 'Не удалось подтвердить исходную ревизию локальной копии.';
+	if ((workflowDraft?.workflow_revision ?? null) !== (draftInputs?.revision ?? null)) return 'Другой составитель сохранил новую версию черновика.';
+	return '';
+}
+
 function editorButtons() {
 	const p = period();
 	const manager = me?.role === 'admin';
 	const managed = Boolean(p?.collection_deadline);
 	const allowed = canEditSchedulePeriod(p);
+	const published = latestScheduleVersion(p?.id) !== null;
+	const publishedWithoutDraft = published && !workflowDraft && !draftDirty;
+	const pendingPublication = p && localStorage.getItem(publicationStorageKey(p.id));
+	const explicitClosure = p && !managed && periodPlanning?.id === p.id && days(p).every(day => periodPlanning.days?.[day]?.closed === true);
 	const busy = editorLoading || Boolean(draftGeneration);
 	const progress = $('#draftProgress');
 	progress.textContent = draftGeneration ? 'Составляем черновик…' :
@@ -855,14 +891,17 @@ function editorButtons() {
 	const disabled = !(allowed || manager && !p) || publishing || busy || Boolean(draftLoadFailure) || Boolean(p && editorPeriod !== p.id);
 	for (const id of ['generate', 'saveDraft', 'submitScheduleDraft']) $('#' + id).disabled = disabled;
 	for (const id of ['saveDraft', 'submitScheduleDraft']) $('#' + id).disabled ||= managed && !draftInputs;
+	$('#generate').disabled ||= publishedWithoutDraft;
+	$('#saveDraft').disabled ||= !workflowDraft && !draftDirty;
+	$('#submitScheduleDraft').disabled ||= !workflowDraft && !draftDirty;
 	for (const id of ['generate', 'saveDraft']) $('#' + id).hidden = !manager && !allowed;
-	$('#publish').disabled = disabled;
+	$('#publish').disabled = disabled || (publishedWithoutDraft && !pendingPublication && !explicitClosure);
 	$('#publish').hidden = !manager;
-	$('#editPublished').hidden = !manager || managed && (!allowed || !versions.some(version => version.period_id === p.id));
+	$('#editPublished').hidden = !manager || !allowed || !published;
 	$('#submitScheduleDraft').hidden = manager || !managed || !allowed;
 	$('#submitScheduleDraft').disabled ||= Boolean(workflowDraft?.submitted && !draftDirty);
-	const stale = draftInputs && Number(draftInputs.preferences) !== Number(p?.preferences_revision);
-	const conflict = managed && draftDirty && (workflowDraft?.workflow_revision ?? null) !== draftInputs?.revision;
+	const stale = managed && draftInputs && Number(draftInputs.preferences) !== Number(p?.preferences_revision);
+	const conflict = localDraftConflict();
 	$('#reviewPreferences').hidden = !allowed || !managed || !stale || conflict;
 	if (conflict && ['Черновик сохранён.', 'Черновик передан менеджеру.'].includes($('#status').textContent))
 		$('#status').hidden = true;
@@ -870,7 +909,10 @@ function editorButtons() {
 	$('#reloadSharedDraft').disabled = busy;
 	$('#reviewPreferences').disabled = busy;
 	$('#editPublished').disabled = publishing || busy || Boolean(conflict);
-	if (conflict) for (const id of ['generate','saveDraft','submitScheduleDraft','publish']) $('#' + id).disabled = true;
+	if (conflict) {
+		for (const id of ['generate', 'saveDraft', 'submitScheduleDraft']) $('#' + id).disabled = true;
+		$('#publish').disabled ||= !pendingPublication;
+	}
 	const meta = $('#draftSavedBy');
 	meta.hidden = !managed || !workflowDraft?.updated_at;
 	if (!meta.hidden) {
@@ -879,14 +921,16 @@ function editorButtons() {
 			dateStyle: 'short', timeStyle: 'short' })].filter(Boolean).join(' · ');
 	}
 	const status = $('#scheduleWorkflowStatus');
-	status.hidden = !managed;
-	status.textContent = !allowed ? 'Редактирование этого периода недоступно.' :
-		conflict ? 'Другой составитель сохранил новую версию. Ваши правки остались в этой вкладке.' :
+	status.textContent = conflict ? conflict + ' Ваши правки остаются здесь. Вставьте адрес в новую вкладку, чтобы сверить актуальное состояние.' :
+		allowed && publishedWithoutDraft ? (manager ? 'График опубликован. Чтобы начать черновик, нажмите «Изменить актуальный график».' :
+			'График опубликован. Изменить его может менеджер.') :
+		!allowed ? (managed ? 'Редактирование этого периода недоступно.' : '') :
 		stale ?
 			'Пожелания изменились. Проверьте их и обновите черновик перед публикацией.' :
+			draftDirty ? 'Есть несохранённые правки. Чтобы внести их в общий черновик, нажмите «Сохранить черновик».' :
 			workflowDraft?.submitted && !draftDirty ? 'Ожидает утверждения менеджером. Можно продолжать редактирование.' :
 			workflowDraft?.last_submitted_revision || workflowDraft?.submitted ? 'Черновик изменён после передачи на утверждение.' : '';
-	status.hidden ||= !status.textContent;
+	status.hidden = !status.textContent;
 }
 
 async function readSchedulePlanning(p, current = () => true) {
@@ -932,7 +976,7 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 		workflowDraft = draftInputs = undefined;
 		editorRequest++;
 		draft = [];
-		draftDirty = draftExists = false;
+		draftDirty = false;
 		draftBaseVersion = null;
 		generatedPeriodSettings = undefined;
 		$('#draftGrid').replaceChildren();
@@ -1015,11 +1059,10 @@ async function loadPeriod({ preserveEditor = false, daily = true } = {}) {
 				const local = canEditSchedulePeriod(p) ? readLocalDraft() : null;
 				draft = local?.rows.filter((row) => profiles.some((p) => p.id === row.user_id && p.role === 'staff')) || [];
 				draftDirty = Boolean(local);
-				draftExists = draftDirty;
-				draftBaseVersion = local ? local.baseVersion : localVersions[0]?.id ?? null;
+				draftBaseVersion = local ? local.baseVersion ?? null : localVersions[0]?.id ?? null;
 				draftInputs = local?.workflow;
 				generatedPeriodSettings = local && 'periodSettingsRevision' in local ? { id: p.id, revision: local.periodSettingsRevision } : undefined;
-				if (draftExists) renderDraft();
+				if (draftDirty) renderDraft();
 				renderAvailability();
 			} else if (draftDirty && draftBaseVersion !== (localVersions[0]?.id ?? null)) {
 				$('#syncFeedback').textContent = 'График обновился. Несохранённый черновик остаётся в редакторе.';
@@ -1206,17 +1249,20 @@ $('#mySchedule').onclick = event => {
 };
 $('#versionSelect').onchange = renderSchedule;
 $('#editPublished').onclick = run(async () => {
-	if (!canEditSchedulePeriod(period()) || me.role !== 'admin') return;
+	const p = period();
+	const base = latestScheduleVersion(p?.id);
+	if (!canEditSchedulePeriod(p) || me.role !== 'admin' || base === null || localDraftConflict()) return;
 	if (
-		(draftDirty || draftExists) &&
+		(draftDirty || workflowDraft) &&
 		!confirm('Заменить текущий черновик копией опубликованного графика?')
 	)
 		return;
-	draftBaseVersion = versions.find((v) => v.period_id === period()?.id)?.id ?? null;
-	draft = assigned
+	const snapshot = JSON.stringify([draft, draftInputs, draftDirty, workflowDraft?.workflow_revision]);
+	const epoch = sessionEpoch;
+	const copied = assigned
 		.filter(
 			(x) =>
-				x.period_id === period().id &&
+				x.period_id === p.id &&
 				profiles.some((p) => p.id === x.user_id && p.role === 'staff'),
 		)
 		.map(({ user_id, day, shift }) => ({
@@ -1224,28 +1270,29 @@ $('#editPublished').onclick = run(async () => {
 			day,
 			shift,
 		}));
-	if (!draft.length) {
-		notice('Сначала опубликуйте график или составьте новый.');
-		return;
-	}
-	const p = period();
 	if (p.collection_deadline) {
-		const epoch = sessionEpoch;
 		const [config, preferences, settings] = await Promise.all([
-			readSchedulePlanning(p), scheduleLifecycle.request('schedule_preparation_preferences', { p_period: p.id }),
+			readSchedulePlanning(p, () => epoch === sessionEpoch && latestScheduleVersion(p.id) === base),
+			scheduleLifecycle.request('schedule_preparation_preferences', { p_period: p.id }),
 			scheduleLifecycle.request('period_settings', { p_period: p.id }),
 		]);
 		if (epoch !== sessionEpoch || period()?.id !== p.id) return;
+		if (!canEditSchedulePeriod(period()) || latestScheduleVersion(p.id) !== base ||
+			snapshot !== JSON.stringify([draft, draftInputs, draftDirty, workflowDraft?.workflow_revision]))
+			throw Error('График или черновик изменился. Проверьте текущую версию и повторите действие.');
 		p.preferences_revision = preferences.revision;
 		prefs = preferences.rows;
 		generatedPeriodSettings = { id: p.id, revision: settings?.revision ?? null };
 		draftInputs = { revision: workflowDraft?.workflow_revision ?? null, preferences: preferences.revision, branch: config.revision ?? null };
-	}
+	} else draftInputs = { revision: workflowDraft?.workflow_revision ?? null };
+	draftBaseVersion = base;
+	draft = copied;
 	draftDirty = true;
-	storeLocalDraft();
+	$('#publicationStatus').hidden = true;
+	const stored = storeLocalDraft();
 	renderDraft();
 	editorButtons();
-	notice('Актуальный график скопирован в черновик.');
+	notice(stored ? 'Актуальный график скопирован в черновик.' : 'График скопирован. Сохранить копию в этой вкладке не удалось.');
 });
 /* Проверка конфигурации Supabase и восстановление авторизованной сессии. */
 let authStorageKey;
@@ -1313,7 +1360,7 @@ function stopSession(message) {
 	archiveRows = [];
 	draft = [];
 	draftDirty = false;
-	draftExists = false;
+	workflowDraft = draftInputs = undefined;
 	draftBaseVersion = null;
 	prefs = [];
 	availabilityDirty = false;
@@ -1392,7 +1439,7 @@ async function flushPortalSync() {
 		if (topics.has('catalog')) await refresh({ preserveEditor: true, daily: false });
 		else if (schedule) await loadPeriod({ preserveEditor: true, daily: false });
 		if (epoch !== sessionEpoch) return;
-		if (topics.has('catalog') && visibleAdminView('schedule') && schedulePage() === 'draft' && period()?.collection_deadline) {
+		if (schedule && visibleAdminView('schedule') && schedulePage() === 'draft' && period()) {
 			// The user can start generation while the catalog request is already in flight.
 			if (draftGeneration || periodLoading) pendingTopics.add('catalog');
 			else if (!draftLoadFailure && !pendingTopics.has('catalog')) {
@@ -2090,14 +2137,14 @@ $('#generate').onclick = run(async () => {
 			readSchedulePlanning(p, current),
 			p.collection_deadline ? scheduleLifecycle.request('schedule_preparation_preferences', { p_period: p.id }) : null,
 			db.rpc('period_settings', { p_period: p.id }).then(check),
-			p.collection_deadline ? db.from('schedule_drafts').select('workflow_revision').eq('period_id', p.id).maybeSingle().then(check) : null,
+			db.from('schedule_drafts').select('workflow_revision').eq('period_id', p.id).maybeSingle().then(check),
 		]);
 		if (!current()) return;
 		if (!canEditSchedulePeriod(period()) || editorPeriod !== p.id)
 			throw Error('Данные периода изменились. Проверьте доступ к черновику.');
 		if (original !== JSON.stringify([draft, draftInputs, draftDirty]))
 			throw Error('Черновик изменился во время расчёта. Ваши правки сохранены в редакторе.');
-		if (p.collection_deadline && (shared?.workflow_revision ?? null) !== revision) {
+		if ((shared?.workflow_revision ?? null) !== revision) {
 			editorPeriod = null;
 			await ensureScheduleEditor();
 			if (current()) notice('Общая версия изменилась. Проверьте черновик перед повторным расчётом.');
@@ -2105,7 +2152,7 @@ $('#generate').onclick = run(async () => {
 		}
 		const operations = currentOperations();
 		if (!currentStaffing() && !operations) throw Error('Укажите потребность и типы смен в настройках филиала.');
-		if ((draftDirty || draftExists) && !confirm('Заменить текущий черновик новым?')) return;
+		if ((draftDirty || workflowDraft) && !confirm('Заменить текущий черновик новым?')) return;
 		const planning = operations ?? branchScheduling.configuration(true);
 		if (!planning.shifts.some(shift => shift.active) || !planning.intervals.length)
 			throw Error('Добавьте рабочие интервалы и активные типы смен.');
@@ -2116,7 +2163,7 @@ $('#generate').onclick = run(async () => {
 		}
 		const best = branchScheduling.plan({ ...planningInput(planning), daySettings: days });
 		periodPlanning = { id: p.id, days };
-		if (preferences) draftInputs = { revision, preferences: preferences.revision, branch: planningResult.revision ?? null };
+		draftInputs = preferences ? { revision, preferences: preferences.revision, branch: planningResult.revision ?? null } : { revision };
 		generatedPeriodSettings = { id: p.id, revision: settings?.revision ?? null };
 		draftBaseVersion = versions.find(v => v.period_id === p.id)?.id ?? null;
 		draft = best;
@@ -2137,6 +2184,8 @@ $('#generate').onclick = run(async () => {
 });
 async function persistDraft(submit = false) {
 	if (editorLoading) return;
+	const conflict = localDraftConflict();
+	if (conflict) throw Error(conflict + ' Сверьте несохранённые правки с актуальной версией.');
 	const id = period()?.id;
 	if (!id) throw Error('Сначала выберите период.');
 	const epoch = sessionEpoch;
@@ -2144,40 +2193,34 @@ async function persistDraft(submit = false) {
 	const snapshot = JSON.stringify(draft);
 	const pending = sessionStorage.getItem(key);
 	const p = period();
+	let revision;
 	if (p.collection_deadline) {
 		if (!draftInputs) throw Error('Сначала составьте черновик.');
-		const revision = await scheduleLifecycle.request('save_schedule_workflow_draft', {
+		revision = await scheduleLifecycle.request('save_schedule_workflow_draft', {
 			p_period: id, p_rows: JSON.parse(snapshot), p_expected: draftInputs.revision,
 			p_preferences: draftInputs.preferences, p_branch_revision: draftInputs.branch,
 			p_period_revision: generatedPeriodSettings?.id === id ? generatedPeriodSettings.revision : null,
 			p_base_version: draftBaseVersion, p_submit: submit,
 		});
 		if (epoch !== sessionEpoch || period()?.id !== id) return;
-		draftInputs.revision = revision;
-		const latest = check(await db.from('schedule_drafts').select('*').eq('period_id', id).maybeSingle());
-		if (epoch !== sessionEpoch || period()?.id !== id) return;
-		workflowDraft = latest;
-		if (workflowDraft?.workflow_revision !== revision) {
-			editorButtons();
-			throw Error('Общий черновик уже изменён. Проверьте новую версию.');
-		}
-	} else check(
-		await db.from('schedule_drafts').upsert(
-			{
-				period_id: id,
-				rows: JSON.parse(snapshot),
-				period_settings_revision: generatedPeriodSettings?.id === id ? generatedPeriodSettings.revision : null,
-				updated_at: new Date().toISOString(),
-			},
-			{
-				onConflict: 'period_id',
-			},
-		),
-	);
+	} else {
+		revision = check(await db.rpc('save_unmanaged_schedule_draft', {
+			p_period: id, p_rows: JSON.parse(snapshot), p_expected: draftInputs?.revision ?? null,
+			p_base_version: draftBaseVersion, p_period_revision: generatedPeriodSettings?.id === id ? generatedPeriodSettings.revision : null,
+		}));
+	}
+	if (epoch !== sessionEpoch || period()?.id !== id) return;
+	draftInputs = { ...draftInputs, revision };
+	const latest = check(await db.from('schedule_drafts').select('*').eq('period_id', id).maybeSingle());
+	if (epoch !== sessionEpoch || period()?.id !== id) return;
+	workflowDraft = latest;
+	if (workflowDraft?.workflow_revision !== revision) {
+		editorButtons();
+		throw Error('Общий черновик уже изменён. Проверьте новую версию.');
+	}
 	if (sessionStorage.getItem(key) === pending) sessionStorage.removeItem(key);
 	if (epoch !== sessionEpoch || id !== period()?.id || JSON.stringify(draft) !== snapshot) return;
 	draftDirty = false;
-	draftExists = true;
 	editorButtons();
 	renderDraft();
 	notice(submit ? 'Черновик передан менеджеру.' : 'Черновик сохранён.');
@@ -2200,8 +2243,8 @@ $('#reviewPreferences').onclick = run(async () => {
 	notice('Пожелания обновлены. Проверьте назначения перед сохранением.');
 });
 $('#reloadSharedDraft').onclick = run(async () => {
-	if (!confirm('Заменить несохранённые правки последней общей версией?')) return;
-	if (await ensureScheduleEditor(true)) notice('Общий черновик загружен.');
+	if (!confirm('Загрузить актуальное состояние? Несохранённые правки в этой вкладке будут удалены.')) return;
+	if (await ensureScheduleEditor(true)) notice(workflowDraft ? 'Общий черновик загружен.' : 'Актуальное состояние загружено. Активного черновика нет.');
 });
 let publishing = false;
 let preparingPublication = false;
@@ -2230,12 +2273,13 @@ $('#publish').onclick = run(async () => {
 	if (!p) throw Error('Сначала выберите период.');
 	const key = publicationStorageKey(p.id);
 	const saved = localStorage.getItem(key);
+	if (!saved && localDraftConflict()) return;
 	let request = saved ? JSON.parse(saved) : null;
 
 	if (request) {
 		if (!confirm('Повторить предыдущую попытку с тем же графиком?')) return;
 	} else if (p.collection_deadline) {
-		if (!draftExists && !draftDirty) throw Error('Сначала составьте черновик.');
+		if (!workflowDraft && !draftDirty) throw Error('Сначала составьте черновик.');
 		if (draftInputs && Number(draftInputs.preferences) !== Number(p.preferences_revision))
 			throw Error('Пожелания изменились. Проверьте их и обновите черновик.');
 		const warnings = issues(draft);
@@ -2272,10 +2316,11 @@ $('#publish').onclick = run(async () => {
 
 		request = {
 			p_period_id: p.id,
-			p_rows: draft.map(({ user_id, day, shift }) => ({ user_id, day, shift })),
+			p_rows: closed ? [] : draft.map(({ user_id, day, shift }) => ({ user_id, day, shift })),
 			p_expected_version: draftBaseVersion,
 			p_request_id: crypto.randomUUID(),
 			p_staffing_revision: settings.revision,
+			p_draft_revision: draftInputs?.revision ?? null,
 		};
 
 		if (applied?.revision != null) request.p_period_revision = applied.revision;
@@ -2288,9 +2333,19 @@ $('#publish').onclick = run(async () => {
 			localStorage.removeItem(key);
 	};
 
+	const pendingDraft = sessionStorage.getItem(localDraftKey(p.id));
+	const belongsToRequest = request.p_request ? !saved && request.p_revision === draftInputs?.revision :
+		request.p_expected_version === draftBaseVersion &&
+		(!('p_draft_revision' in request) || request.p_draft_revision === (draftInputs?.revision ?? null)) &&
+		JSON.stringify(request.p_rows) === JSON.stringify(draft.map(({ user_id, day, shift }) => ({ user_id, day, shift })));
 	lockPublication(true);
 	try {
-		const result = request.p_request ? await db.rpc('publish_schedule_workflow', request) : request.p_period_revision == null
+		const result = request.p_request ? await db.rpc('publish_schedule_workflow', request) : 'p_draft_revision' in request
+			? await db.rpc('publish_unmanaged_schedule_draft', {
+				p_period: request.p_period_id, p_rows: request.p_rows, p_base_version: request.p_expected_version,
+				p_request: request.p_request_id, p_branch_revision: request.p_staffing_revision,
+				p_period_revision: request.p_period_revision ?? null, p_draft_revision: request.p_draft_revision,
+			}) : request.p_period_revision == null
 			? await db.rpc('publish_schedule_once', request)
 			: await db.rpc('publish_department_schedule', {
 				p_period: request.p_period_id, p_rows: request.p_rows,
@@ -2308,14 +2363,20 @@ $('#publish').onclick = run(async () => {
 		}
 
 		clearRequest();
-		discardLocalDraft();
-		draftDirty = false;
-		draftExists = true;
+		const newerLocalEdit = draftDirty && (!belongsToRequest || sessionStorage.getItem(localDraftKey(p.id)) !== pendingDraft);
+		if (!newerLocalEdit) {
+			discardLocalDraft();
+			draftDirty = false;
+			workflowDraft = draftInputs = undefined;
+			editorPeriod = null;
+			$('#draftGrid').replaceChildren();
+			$('#draftInfo').replaceChildren();
+		}
 		$('#publicationStatus').hidden = false;
 		$('#publicationMessage').textContent = 'График опубликован. Задачи и зоны обработаны.';
 		if (request.p_request) $('#status').hidden = true;
-		if (request.p_request) await refresh();
-		else await loadPeriod();
+		if (request.p_request) await refresh({ preserveEditor: newerLocalEdit });
+		else await loadPeriod({ preserveEditor: newerLocalEdit });
 		document.dispatchEvent(new Event('portal:data-changed'));
 		if (!request.p_request) notice('График опубликован, задачи и зоны обработаны.');
 	} finally {

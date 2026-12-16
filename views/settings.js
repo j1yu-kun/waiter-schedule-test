@@ -182,7 +182,7 @@
 			else sessionStorage.removeItem(key);
 			reload.hidden = !changedWhileSaving;
 			status.textContent = changedWhileSaving ? 'Версия сохранена. В форме остались новые правки.' : 'Потребность сохранена.';
-			if (draftExists || draftDirty) renderDraft();
+			if (hasEditableDraftGrid()) renderDraft();
 		} catch (error) {
 			if (epoch !== sessionEpoch) return;
 			reload.hidden = false;
