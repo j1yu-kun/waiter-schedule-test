@@ -44,7 +44,7 @@ async function openNotification(item, button) {
 			location.hash = workspaceHash(org.slug, 'moderator');
 		}
 		const scheduleLink = /^(home\/preferences\/\d+|home\/schedule\/personal\/period\/\d+|admin\/schedule\/periods\/create\/[\da-f-]{36})$/.test(item.destination);
-		if (branch && (scheduleLink || branch.role === 'branch_admin' && /^admin\/schedule\/draft\/\d+$/.test(item.destination) || item.destination === 'home' ||
+		if (branch && (scheduleLink || branch.role === 'branch_admin' && /^admin\/schedule\/(?:draft\/\d+|time-off)$/.test(item.destination) || item.destination === 'home' ||
 			item.destination === 'admin/employees' && branch.role === 'branch_admin')) {
 			$('#notificationCenter').open = false;
 			if (branch.id === activeBranch) navigatePortal(item.destination);

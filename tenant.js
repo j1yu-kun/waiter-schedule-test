@@ -4,6 +4,13 @@ let tenantData = null;
 let resolvedWorkspaceSlug = '';
 const prefKey = uid => 'waiter:branch:' + config.url + ':' + uid;
 const workspacePrefKey = (uid, slug) => prefKey(uid) + ':' + slug;
+function rememberBranch(uid, value, slug) {
+ try {
+  localStorage.setItem(prefKey(uid),value);
+  if (slug) localStorage.setItem(workspacePrefKey(uid, slug),value);
+  return true;
+ } catch { return false; }
+}
 function switchBranch(uid, value, route = 'home') {
  if (publishing) { notice('Дождитесь завершения публикации графика.'); return false; }
  if (window.canLeaveProfile && !window.canLeaveProfile()) return false;
@@ -13,9 +20,11 @@ function switchBranch(uid, value, route = 'home') {
  }
  const branch = tenantData?.branches.find(row => row.id === value);
  const org = tenantData?.organizations.find(row => row.id === branch?.organization_id);
+ if (!rememberBranch(uid, value, org?.slug) && value) {
+  notice('Не удалось сохранить выбор филиала. Разрешите сохранение данных сайта и повторите попытку.');
+  return false;
+ }
  draftDirty=false;
- localStorage.setItem(prefKey(uid),value);
- if (org?.slug) localStorage.setItem(workspacePrefKey(uid, org.slug), value);
  document.querySelector('main').hidden=true;
  stopSession();
  history.replaceState(null, '', location.pathname + location.search + (value ? workspaceHash(org?.slug, route) : '#/platform'));
@@ -75,7 +84,9 @@ async function resolveTenant(user,epoch) {
  if(activeBranch && !eligible.some(b=>b.id===activeBranch)){
   document.querySelector('main').hidden=true;location.reload();return null;
  }
- const saved=(slug ? localStorage.getItem(workspacePrefKey(user.id, slug)) : null) || localStorage.getItem(prefKey(user.id));
+ let saved;
+ try { saved=(slug ? localStorage.getItem(workspacePrefKey(user.id, slug)) : null) || localStorage.getItem(prefKey(user.id)); }
+ catch {} // An unavailable preference does not prevent using the server-authorized branch.
  const adminRoute = !!slug && portalRoute().startsWith('admin/');
  const workingChoices = adminRoute && eligible.some(b => b.role === 'branch_admin') ?
   eligible.filter(b => b.role === 'branch_admin') : eligible;
@@ -85,10 +96,7 @@ async function resolveTenant(user,epoch) {
  const newRole=selected?.role||'';
  if(tenantRole && tenantRole!==newRole){document.querySelector('main').hidden=true;location.reload();return null;}
  tenantRole=newRole;activeBranch=selected?.id||'';
- if (activeBranch) {
-  localStorage.setItem(prefKey(user.id),activeBranch);
-  if (slug) localStorage.setItem(workspacePrefKey(user.id,slug),activeBranch);
- }
+ if (activeBranch) rememberBranch(user.id,activeBranch,slug);
  if(activeBranch && data.platform_admin && !supportReady){
   check(await db.rpc('enter_support_branch',{bid:activeBranch}));supportReady=true;
  }

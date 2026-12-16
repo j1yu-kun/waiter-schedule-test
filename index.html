@@ -2,6 +2,7 @@
 <html lang="ru">
 	<head>
 		<meta charset="utf-8" />
+		<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src https://*.supabase.co wss://*.supabase.co" />
 		<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
 		<title>Детский Сад</title>
 		<link rel="stylesheet" href="design-tokens.css" />
@@ -272,6 +273,21 @@
 								<p id="myScheduleLegend" class="hint" hidden>
 									У — утро · В — вечер · Д — день · У/В — полный день · — выходной
 								</p>
+								<details id="myTimeOff" hidden>
+									<summary>Мои заявки на отгул</summary>
+									<p id="myTimeOffStatus" role="status"></p>
+									<ul id="myTimeOffList"></ul>
+								</details>
+								<details id="myShiftSwaps">
+									<summary>Замены смен</summary>
+									<p id="myShiftSwapStatus" role="status"></p>
+									<ul id="myShiftSwapList"></ul>
+									<button type="button" class="secondary" id="offerShiftSwap">Предложить выйти за коллегу</button>
+									<form id="offerShiftSwapForm" hidden class="stack">
+										<label>Смена коллеги <select required></select></label>
+										<button type="submit">Предложить замену</button>
+									</form>
+								</details>
 							</section>
 							<section id="shiftDetails" class="card" hidden aria-label="Детали смены"></section>
 							<section id="myWorkday" class="card" hidden aria-labelledby="myWorkdayTitle">
@@ -294,11 +310,22 @@
 						<section id="schedule" class="card schedule-card">
 							<h2>График команды</h2>
 							<p id="publishedInfo">Утверждённый график на выбранный период.</p>
+							<ul id="shiftShortages" hidden aria-label="Дефицит сотрудников"></ul>
 							<label id="versionLabel" hidden="">
 								Публикация внутри периода
 								<select id="versionSelect"></select>
 							</label>
 							<div class="schedule-scroll" id="scheduleGrid" tabindex="0" role="region" aria-label="Таблица командного графика"></div>
+							<details id="shiftRemoval" hidden>
+								<summary>Снять сотрудника со смен</summary>
+								<form id="shiftRemovalForm" class="stack">
+									<label>Сотрудник <select id="shiftRemovalEmployee" required></select></label>
+									<fieldset><legend>Смены</legend><div id="shiftRemovalDays" class="stack"></div></fieldset>
+									<label>Причина для администрации <textarea id="shiftRemovalReason" required maxlength="1000"></textarea></label>
+									<button type="submit" class="secondary">Снять с выбранных смен</button>
+								</form>
+							</details>
+							<p id="shiftRemovalStatus" role="status"></p>
 						</section>
 					</div>
 				</div>
@@ -501,6 +528,15 @@
 								</form>
 								<p id="collectionMetrics" role="status" hidden></p>
 								<div id="managerPreferences" aria-live="polite"></div>
+						</section>
+						<section class="card" id="timeOffQueue" hidden>
+							<h2>Заявки на отгул</h2>
+							<p id="timeOffQueueStatus" role="status"></p>
+							<ul id="timeOffQueueList"></ul>
+							<h3>Замены смен</h3>
+							<p id="managerShiftSwapStatus" role="status"></p>
+							<ul id="managerShiftSwapList"></ul>
+							<button class="secondary" id="refreshTimeOffQueue" type="button">Обновить заявки</button>
 						</section>
 						<div class="card" id="scheduleDraft" data-schedule-panel="draft">
 							<h2>Составить график</h2>
@@ -1301,7 +1337,7 @@
 				{{evening}}
 			</span>
 		</script>
-		<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+		<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
 		<script src="config.js"></script>
 		<script src="tenant.js"></script>
 		<script src="routes.js"></script>
