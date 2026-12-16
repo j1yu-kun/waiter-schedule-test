@@ -2804,10 +2804,13 @@ $('#publish').onclick = run(async () => {
 				p_branch_revision: request.p_staffing_revision, p_period_revision: request.p_period_revision,
 			});
 		if (result.error) {
-			// A PostgreSQL error confirms rollback. Transport and gateway failures
+			// A known PostgreSQL error confirms rollback. Transport and gateway failures
 			// are ambiguous and must retain the original request for retry.
-			if (/^(?:P0001|PT409|42501|22[A-Z0-9]{3}|23[A-Z0-9]{3})$/.test(result.error.code)) {
+			if (/^(?:P0001|PT409|42501|57014|22[A-Z0-9]{3}|23[A-Z0-9]{3})$/.test(result.error.code)) {
 				clearRequest();
+				if (result.error.code === '57014') {
+					throw Error('Публикация отменена сервером по таймауту. График не опубликован, повторите позже.');
+				}
 				throw result.error;
 			}
 			throw Error('Ответ о публикации не подтверждён. Нажмите «Опубликовать» для безопасного повтора.');
