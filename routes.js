@@ -178,6 +178,7 @@ async function applyPortalRoute(transition) {
 	const view = requested && allowed.includes(requested) &&
 		(me?.role === 'admin' || page && page !== 'time-off') ? requested : '';
 	const routeChanged = displayedPortalHash !== location.hash;
+	if (routeChanged) $('#shiftDetailsSwap')?.remove();
 	$('#managementView').hidden = !management || profile;
 	if (!profile) window.closePortalProfile?.();
 	$('#profileView').hidden = !profile;

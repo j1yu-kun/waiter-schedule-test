@@ -1351,11 +1351,18 @@ async function renderShiftSwaps(manager, current) {
 
 const visibleSwapShift = name => /^s-[\da-f]{32}$/i.test(name) ? 'Смена из графика' : name;
 
-function renderShiftSwapForm(own, heading) {
-	const owner = me.id, epoch = sessionEpoch;
+function renderShiftSwapForm(own, details) {
+	const owner = me.id, epoch = sessionEpoch, branch = activeBranch;
+	const assignment = JSON.stringify([epoch, owner, branch, own.version_id, own.day, own.shift]);
+	const previous = $('#shiftDetailsSwap');
+	// An unchanged shift keeps the form and its confirmation through background refreshes.
+	if (previous?.dataset.assignment === assignment) return;
+	previous?.remove();
 	const panel = document.createElement('section'), trigger = document.createElement('button');
 	const form = document.createElement('form'), field = document.createElement('label'), candidates = document.createElement('select');
 	const status = document.createElement('p'), submit = document.createElement('button');
+	panel.id = 'shiftDetailsSwap';
+	panel.dataset.assignment = assignment;
 	trigger.type = 'button';
 	trigger.textContent = 'Найти замену';
 	trigger.setAttribute('aria-expanded', 'false');
@@ -1367,8 +1374,9 @@ function renderShiftSwapForm(own, heading) {
 	status.setAttribute('role','status');
 	form.append(field,submit);
 	panel.append(trigger,status,form);
-	heading.parentElement.append(panel);
-	const current = () => epoch === sessionEpoch && panel.isConnected;
+	details.append(panel);
+	const current = () => epoch === sessionEpoch && branch === activeBranch && panel.isConnected &&
+		$('#dashboard').dataset.screen === 'shift';
 	trigger.onclick = async () => {
 		if (!form.hidden) {
 			form.hidden = true;
@@ -1678,15 +1686,18 @@ let chosen =
 	details.hidden = !activeDay || !portalRoute().startsWith('home/schedule/personal/');
 	if (!details.hidden) {
 		const own = mine.find(row => row.day === activeDay);
+		const summary = document.createElement('section');
 		const heading = document.createElement('h2');
 		heading.textContent = own ? label(own.day) : 'Смена недоступна';
 		const entry = document.createElement('p');
 		entry.textContent = own ? scheduleShift(latest, own.shift).name : 'Откройте свою смену из опубликованного графика.';
-		details.replaceChildren(heading, entry, portalLink('home/schedule/personal', 'Мой график'));
+		summary.append(heading, entry, portalLink('home/schedule/personal', 'Мой график'));
+		if (details.firstElementChild) details.firstElementChild.replaceWith(summary);
+		else details.append(summary);
 		if (me.role === 'staff' && own && own.day >= (workingOperatingDay ?? workingCalendarDay ?? bishkekToday())) {
 			void renderShiftTimeOff(own, heading);
-			renderShiftSwapForm(own, heading);
-		}
+			renderShiftSwapForm(own, details);
+		} else $('#shiftDetailsSwap')?.remove();
 	}
 	if (!mine.length) {
 		showPersonalScheduleState(latest?.venue_closed ? 'Заведение закрыто на весь выбранный период.' : latest ? 'У вас нет назначенных смен на выбранный период' :
